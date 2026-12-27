@@ -1,0 +1,723 @@
+//! Painting. Each frame also records what is where in `hits`, and mouse code
+//! looks targets up there, so drawing and clicking cannot disagree.
+use crate::app::*;
+use crate::cloud::CloudState;
+use crate::engine;
+use crate::gfx::{F, R, r};
+use crate::model::*;
+use crate::preview::Preview;
+use crate::work::Job;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
+
+pub const TITLE_H: f32 = 40.0;
+pub const NAV_H: f32 = 46.0;
+pub const CMD_H: f32 = 44.0;
+pub const STATUS_H: f32 = 26.0;
+pub const HEAD_H: f32 = 30.0;
+const CAP_W: f32 = 46.0;
+
+impl App {
+    pub fn paint(&mut self) {
+        let mut ps = PAINTSTRUCT::default();
+        unsafe { BeginPaint(self.hwnd, &mut ps) };
+        let (w, h) = self.client;
+        let mut g = std::mem::replace(&mut self.gfx, None).unwrap();
+        g.scale = self.scale;
+        let epoch = g.epoch;
+        if g.begin(self.hwnd, w.max(1), h.max(1), self.theme.back).is_ok() {
+            self.hits.clear();
+            self.images_wanted = 0;
+            self.gfx = Some(g);
+            self.draw(w as f32 / self.scale, h as f32 / self.scale);
+            g = self.gfx.take().unwrap();
+            g.end();
+        }
+        if g.epoch != epoch {
+            self.images.clear();
+            self.redraw();
+        }
+        self.gfx = Some(g);
+        unsafe {
+            let _ = EndPaint(self.hwnd, &ps);
+        }
+    }
+
+    fn g(&self) -> &crate::gfx::Gfx {
+        self.gfx.as_ref().unwrap()
+    }
+    fn hot(&self, h: &Hit) -> bool {
+        self.hover.as_ref() == Some(h)
+    }
+    fn hit(&mut self, q: R, h: Hit) {
+        self.hits.push((q, h));
+    }
+
+    /// Clickable only where visible inside a scrolled area.
+    fn hit_in(&mut self, q: R, clip: R, h: Hit) {
+        let (x, y) = (q.x.max(clip.x), q.y.max(clip.y));
+        self.hit(r(x, y, (q.right().min(clip.right()) - x).max(0.0), (q.bottom().min(clip.bottom()) - y).max(0.0)), h);
+    }
+
+    fn button(&mut self, q: R, glyph: &str, label: &str, h: Hit, on: bool) {
+        if on && self.hot(&h) {
+            self.g().round(q, 4.0, self.theme.hover);
+        }
+        let c = if on { self.theme.text } else { self.theme.sub & 0x66ffffff };
+        if label.is_empty() {
+            self.g().text(glyph, q, F::Icon, c);
+        } else {
+            self.g().text(glyph, r(q.x + 4.0, q.y, 28.0, q.h), F::Icon, c);
+            self.g().text(label, r(q.x + 34.0, q.y, q.w - 38.0, q.h), F::Left, c);
+        }
+        if on {
+            self.hit(q, h);
+        }
+    }
+
+    fn draw(&mut self, w: f32, h: f32) {
+        self.draw_title(w);
+        self.draw_nav(w);
+        self.draw_cmds(w);
+        let top = TITLE_H + NAV_H + CMD_H;
+        let bottom = h - STATUS_H;
+        let nav = if self.set.nav_pane { self.set.nav_w.min(w * 0.5) } else { 0.0 };
+        let side = if self.set.side != Side::None { self.set.side_w.min(w * 0.45) } else { 0.0 };
+        self.content = r(nav, top, (w - nav - side).max(50.0), (bottom - top).max(20.0));
+        self.g().fill(r(0.0, top, w, bottom - top), self.theme.panel);
+        self.draw_view();
+        if nav > 0.0 {
+            self.draw_tree(r(0.0, top, nav, bottom - top));
+        }
+        if side > 0.0 {
+            self.draw_side(r(w - side, top, side, bottom - top));
+        }
+        self.draw_status(r(0.0, bottom, w, STATUS_H));
+        if let Some(b) = self.band {
+            let c = self.theme.accent;
+            self.g().fill(b, c & 0x00ffffff | 0x30000000);
+            self.g().frame(b, 0.0, c, 1.0);
+        }
+    }
+
+    fn draw_title(&mut self, w: f32) {
+        let n = self.tabs.len();
+        let tw = ((w - CAP_W * 3.0 - 90.0) / n as f32).clamp(60.0, 230.0);
+        let mut x = 8.0;
+        for i in 0..n {
+            let q = r(x, 8.0, tw, TITLE_H - 8.0);
+            let on = i == self.cur;
+            if on {
+                self.g().round(r(q.x, q.y, q.w, q.h + 8.0), 8.0, self.theme.bar);
+            } else if self.hot(&Hit::Tab(i)) || self.hot(&Hit::TabClose(i)) {
+                self.g().round(q.inset(2.0, 2.0), 6.0, self.theme.hover);
+            }
+            self.hit(q, Hit::Tab(i));
+            let t = &self.tabs[i];
+            let (title, path, fs) = (t.title.clone(), t.loc.path.clone(), t.loc.fs);
+            self.folder_icon(&path, fs, r(q.x + 10.0, q.y + 8.0, 16.0, 16.0));
+            self.g().text(&title, r(q.x + 34.0, q.y, tw - 64.0, q.h), F::Left, if on { self.theme.text } else { self.theme.sub });
+            let c = r(q.right() - 28.0, q.y + 6.0, 20.0, 20.0);
+            if self.hot(&Hit::TabClose(i)) {
+                self.g().round(c, 4.0, self.theme.hover);
+            }
+            self.g().text("\u{E8BB}", c, F::IconSmall, self.theme.sub);
+            self.hit(c, Hit::TabClose(i));
+            x += tw + 2.0;
+        }
+        self.button(r(x + 4.0, 10.0, 28.0, 26.0), "\u{E710}", "", Hit::Cmd(Cmd::NewTab), true);
+        let max = if self.maximized { "\u{E923}" } else { "\u{E922}" };
+        for (k, (gl, hh)) in [("\u{E921}", Hit::Min), (max, Hit::Max), ("\u{E8BB}", Hit::Close)].into_iter().enumerate() {
+            let q = r(w - CAP_W * (3 - k) as f32, 0.0, CAP_W, 32.0);
+            let hot = self.hot(&hh);
+            let close = hh == Hit::Close;
+            if hot {
+                self.g().fill(q, if close { 0xffc42b1c } else { self.theme.hover });
+            }
+            self.g().text(gl, q, F::IconSmall, if hot && close { 0xffffffff } else { self.theme.text });
+            self.hit(q, hh);
+        }
+    }
+
+    fn draw_nav(&mut self, w: f32) {
+        let y = TITLE_H;
+        self.g().fill(r(0.0, y, w, NAV_H + CMD_H), self.theme.bar);
+        let t = &self.tabs[self.cur];
+        let (b, f, u) = (!t.back.is_empty(), !t.fwd.is_empty(), t.loc.parent().is_some());
+        let by = y + 6.0;
+        for (k, (gl, c, on)) in [("\u{E72B}", Cmd::Back, b), ("\u{E72A}", Cmd::Forward, f), ("\u{E74A}", Cmd::Up, u), ("\u{E72C}", Cmd::Refresh, true)].into_iter().enumerate() {
+            self.button(r(8.0 + k as f32 * 40.0, by, 36.0, 34.0), gl, "", Hit::Cmd(c), on);
+        }
+        let sw = (w * 0.24).clamp(140.0, 300.0);
+        let addr = r(174.0, by + 1.0, (w - 174.0 - sw - 20.0).max(80.0), 32.0);
+        let find = r(addr.right() + 8.0, by + 1.0, sw, 32.0);
+        for q in [addr, find] {
+            self.g().round(q, 4.0, self.theme.field);
+            self.g().frame(q, 4.0, self.theme.line, 1.0);
+        }
+        self.addr_rect = addr;
+        self.hit(addr, Hit::Address);
+        if !self.addr_open {
+            let t = &self.tabs[self.cur];
+            let (path, fs) = (t.loc.path.clone(), t.loc.fs);
+            let crumbs = t.loc.crumbs();
+            self.folder_icon(&path, fs, r(addr.x + 10.0, addr.y + 8.0, 16.0, 16.0));
+            let widths: Vec<f32> = crumbs.iter().map(|c| self.g().measure(&c.0, F::Left).min(260.0) + 14.0).collect();
+            // Drop leading segments until the rest fits, as Explorer does.
+            let room = addr.w - 60.0;
+            let mut first = 0;
+            while first + 1 < crumbs.len() && widths[first..].iter().map(|w| w + 18.0).sum::<f32>() > room {
+                first += 1;
+            }
+            let mut x = addr.x + 34.0;
+            for i in first..crumbs.len() {
+                let q = r(x, addr.y + 3.0, widths[i].min((addr.right() - x - 8.0).max(0.0)), 26.0);
+                if self.hot(&Hit::Crumb(crumbs[i].1.clone())) {
+                    self.g().round(q, 4.0, self.theme.hover);
+                }
+                self.g().text(&crumbs[i].0, q.inset(6.0, 0.0), F::Left, self.theme.text);
+                self.hit(q, Hit::Crumb(crumbs[i].1.clone()));
+                let a = r(q.right(), addr.y + 3.0, 18.0, 26.0);
+                if a.right() < addr.right() {
+                    let hh = Hit::CrumbMenu(crumbs[i].1.clone());
+                    if self.hot(&hh) {
+                        self.g().round(a, 4.0, self.theme.hover);
+                    }
+                    self.g().text("\u{E76C}", a, F::IconSmall, self.theme.sub);
+                    self.hit(a, hh);
+                }
+                x = a.right();
+            }
+        }
+        self.g().text("\u{E721}", r(find.x + 4.0, find.y, 26.0, find.h), F::Icon, self.theme.sub);
+        let mut edit = r(find.x + 32.0, find.y + 7.0, find.w - 40.0, 19.0);
+        if self.tabs[self.cur].searching {
+            edit.w -= 24.0;
+            self.button(r(find.right() - 28.0, find.y + 4.0, 24.0, 24.0), "\u{E711}", "", Hit::Cmd(Cmd::EndSearch), true);
+        }
+        self.place_edits(r(addr.x + 12.0, addr.y + 7.0, addr.w - 24.0, 19.0), edit);
+    }
+
+    fn draw_cmds(&mut self, w: f32) {
+        let y = TITLE_H + NAV_H + 5.0;
+        let t = &self.tabs[self.cur];
+        let (sel, one, fs) = (t.sel_count > 0, t.sel_count == 1, t.loc.fs && !t.searching);
+        let paste = self.can_paste && fs;
+        let bin = t.loc.path == RECYCLE;
+        let mut x = 10.0;
+        let mut put = |a: &mut App, gl: &str, label: &str, c: Cmd, on: bool| {
+            let bw = if label.is_empty() { 38.0 } else { a.g().measure(label, F::Left) + 44.0 };
+            if x + bw < w - 60.0 {
+                a.button(r(x, y, bw, 34.0), gl, label, Hit::Cmd(c), on);
+            }
+            x += bw + 2.0;
+        };
+        put(self, "\u{E710}", "New", Cmd::MenuNew, fs);
+        put(self, "\u{E8C6}", "", Cmd::Cut, sel);
+        put(self, "\u{E8C8}", "", Cmd::Copy, sel);
+        put(self, "\u{E77F}", "", Cmd::Paste, paste);
+        put(self, "\u{E8AC}", "", Cmd::Rename, one || sel && fs);
+        put(self, "\u{E72D}", "", Cmd::Share, sel);
+        put(self, "\u{E74D}", "", Cmd::Delete, sel);
+        put(self, "\u{E8CB}", "Sort", Cmd::MenuSort, true);
+        put(self, "\u{E8A9}", "View", Cmd::MenuView, true);
+        if bin {
+            put(self, "\u{E74D}", "Empty Recycle Bin", Cmd::EmptyBin, true);
+        }
+        if self.tabs[self.cur].in_sync {
+            put(self, "\u{E753}", "OneDrive", Cmd::MenuCloud, true);
+        }
+        put(self, "\u{E712}", "", Cmd::MenuMore, true);
+        let on = self.set.side == Side::Details;
+        let q = r(w - 48.0, y, 38.0, 34.0);
+        if on {
+            self.g().round(q, 4.0, self.theme.hover);
+        }
+        self.button(q, "\u{E90C}", "", Hit::Cmd(Cmd::DetailsPane), true);
+        self.g().fill(r(0.0, TITLE_H + NAV_H + CMD_H - 1.0, w, 1.0), self.theme.line);
+    }
+
+    fn draw_tree(&mut self, q: R) {
+        self.g().fill(q, self.theme.back);
+        self.g().fill(r(q.right() - 1.0, q.y, 1.0, q.h), self.theme.line);
+        self.hit(q, Hit::Tree);
+        self.g().clip(q);
+        let row = 30.0;
+        let total: f32 = self.tree.iter().map(|n| if n.gap { row + 14.0 } else { row }).sum::<f32>() + 16.0;
+        self.tree_scroll = self.tree_scroll.clamp(0.0, (total - q.h).max(0.0));
+        self.tree_h = q.h;
+        let mut y = q.y + 8.0 - self.tree_scroll;
+        let here = self.tabs[self.cur].loc.path.to_lowercase();
+        for i in 0..self.tree.len() {
+            let n = self.tree[i].clone();
+            if n.gap {
+                self.g().fill(r(q.x + 14.0, y + 6.0, q.w - 28.0, 1.0), self.theme.line);
+                y += 14.0;
+            }
+            if y > q.bottom() {
+                break;
+            }
+            if y + row > q.y {
+                let c = r(q.x + 6.0, y, q.w - 13.0, row - 2.0);
+                let path_lower = n.path.to_lowercase();
+                if path_lower == here || self.drop_on.as_deref() == Some(n.path.as_str()) {
+                    self.g().round(c, 4.0, self.theme.sel);
+                } else if self.hot(&Hit::Node(i)) || self.hot(&Hit::NodeArrow(i)) {
+                    self.g().round(c, 4.0, self.theme.hover);
+                }
+                self.hit_in(c, q, Hit::Node(i));
+                let x = c.x + 4.0 + n.depth as f32 * 16.0;
+                if n.can_open {
+                    let a = r(x, y + 4.0, 18.0, 20.0);
+                    self.g().text(if n.open { "\u{E70D}" } else { "\u{E76C}" }, a, F::IconSmall, self.theme.sub);
+                    self.hit_in(a, q, Hit::NodeArrow(i));
+                }
+                self.folder_icon(&n.path, false, r(x + 22.0, y + 6.0, 16.0, 16.0));
+                self.g().text(&n.label, r(x + 46.0, y, c.right() - x - 50.0, row - 2.0), F::Left, self.theme.text);
+            }
+            y += row;
+        }
+        self.g().unclip();
+        self.hit(r(q.right() - 4.0, q.y, 8.0, q.h), Hit::TreeEdge);
+    }
+
+    fn draw_status(&mut self, q: R) {
+        self.g().fill(q, self.theme.back);
+        let t = &self.tabs[self.cur];
+        let n = t.order.len();
+        let mut s = format!("{} item{}", crate::engine::format_size(n as u64 * 1024).trim_end_matches(" KB"), if n == 1 { "" } else { "s" });
+        if t.sel_count > 0 {
+            s += &format!("    |    {} selected", t.sel_count);
+            let sel = t.selected();
+            if sel.len() < 20000 && sel.iter().all(|&i| !t.is_folder(i) || t.list.entries[i].tag == engine::DIR_SIZED) {
+                s += &format!("    {}", engine::format_bytes(sel.iter().map(|&i| t.list.entries[i].size).sum()));
+            }
+        }
+        if t.loading {
+            s += if t.searching { "    |    Searching…" } else { "    |    Loading…" };
+        }
+        if !t.note.is_empty() {
+            s += &format!("    |    {}", t.note);
+        }
+        self.g().text(&s, r(14.0, q.y, q.w - 110.0, q.h), F::SmallLeft, self.theme.sub);
+        for (k, (gl, v)) in [("\u{E8FD}", View::Details), ("\u{E8A9}", View::Large)].into_iter().enumerate() {
+            let b = r(q.right() - 72.0 + k as f32 * 32.0, q.y + 1.0, 28.0, 24.0);
+            if self.tabs[self.cur].look.view == v {
+                self.g().round(b, 4.0, self.theme.hover);
+            }
+            self.button(b, gl, "", Hit::Cmd(Cmd::View(v)), true);
+        }
+    }
+
+    // -------------------------------------------------------------- items
+
+    fn draw_view(&mut self) {
+        let a = self.content;
+        self.hit(a, Hit::Body);
+        let details = self.tabs[self.cur].look.view == View::Details;
+        let head = if details { HEAD_H } else { 0.0 };
+        let pad = if details { 0.0 } else { 10.0 };
+        let area = r(a.x + pad, a.y + head + pad * 0.6, a.w - pad - 12.0, a.h - head - pad * 0.6);
+        self.items = area;
+        let l = layout(&self.tabs[self.cur], area.w, area.h, self.set.compact);
+        let page = if l.sideways { area.w } else { area.h };
+        let t = &mut self.tabs[self.cur];
+        t.scroll = t.scroll.clamp(0.0, (l.total - page + if l.sideways { 0.0 } else { 8.0 }).max(0.0));
+        let scroll = t.scroll;
+        let (ox, oy) = if l.sideways { (area.x - scroll, area.y) } else { (area.x, area.y - scroll) };
+        let cols = self.widths(area.w);
+
+        self.g().clip(r(a.x, area.y, a.w, area.h));
+        for (gi, _, y) in &l.secs {
+            let Some(gi) = gi else { continue };
+            let gy = oy + y - GROUP_H;
+            if gy > area.bottom() || gy + GROUP_H < area.y {
+                continue;
+            }
+            let (name, s) = self.tabs[self.cur].groups[*gi].clone();
+            let q = r(area.x + 12.0, gy, area.w - 24.0, GROUP_H);
+            self.g().text(&format!("{name} ({})", s.len), q, F::Bold, self.theme.text);
+            self.g().fill(r(q.x, gy + GROUP_H - 4.0, q.w, 1.0), self.theme.line);
+            self.hit_in(q, area, Hit::Group(*gi));
+        }
+        let view = if l.sideways { r(scroll, 0.0, area.w, area.h) } else { r(0.0, scroll, area.w, area.h) };
+        for pos in l.range(view).into_iter().flatten() {
+            let c = l.cell(pos);
+            self.draw_item(pos, r(c.x + ox, c.y + oy, c.w, c.h), &cols);
+        }
+        self.g().unclip();
+
+        let t = &self.tabs[self.cur];
+        if t.order.is_empty() {
+            let m = match &t.error {
+                Some(e) => e.clone(),
+                None if t.loading => String::new(),
+                None if t.searching => "No items match your search.".into(),
+                None => "This folder is empty.".into(),
+            };
+            self.g().text(&m, r(a.x + 20.0, a.y + head + 10.0, a.w - 40.0, 40.0), F::Center, self.theme.sub);
+        }
+        if details {
+            self.draw_header(r(a.x, a.y, a.w, HEAD_H), &cols);
+        }
+        // Scroll bar
+        self.bar = None;
+        if l.total > page {
+            let full = l.total + if l.sideways { 0.0 } else { 8.0 };
+            let track = if l.sideways { r(area.x, a.bottom() - 11.0, area.w, 10.0) } else { r(a.right() - 11.0, area.y, 10.0, area.h) };
+            let len = if l.sideways { track.w } else { track.h };
+            let th = (page / full * len).max(28.0);
+            let at = scroll / (full - page) * (len - th);
+            let hot = self.hot(&Hit::ScrollBar) || matches!(self.drag, Drag::Scroll { .. });
+            let k = if hot { 7.0 } else { 3.0 };
+            let q = if l.sideways { r(track.x + at, track.y + (10.0 - k) / 2.0, th, k) } else { r(track.x + (10.0 - k) / 2.0, track.y + at, k, th) };
+            self.g().round(q, k / 2.0, self.theme.sub & 0x00ffffff | 0xa0000000);
+            self.hit(track, Hit::ScrollBar);
+            self.bar = Some(Bar { start: if l.sideways { track.x } else { track.y }, len, thumb: th, max: full - page, sideways: l.sideways });
+        }
+    }
+
+    /// Column rectangles as (column, x offset, width).
+    pub fn widths(&self, w: f32) -> Vec<(Col, f32, f32)> {
+        let cols = self.tabs[self.cur].columns();
+        let rest: f32 = cols.iter().filter(|c| **c != Col::Name).map(|c| self.set.col_w[*c as usize]).sum();
+        let mut x = 0.0;
+        cols.into_iter().map(|c| {
+            let k = if c == Col::Name { self.set.col_w[0].min((w - rest).max(160.0)) } else { self.set.col_w[c as usize] };
+            x += k;
+            (c, x - k, k)
+        }).collect()
+    }
+
+    fn draw_header(&mut self, q: R, cols: &[(Col, f32, f32)]) {
+        self.g().fill(q, self.theme.panel);
+        self.hit(q, Hit::Header);
+        let look = self.tabs[self.cur].look.clone();
+        for &(c, x, w) in cols {
+            let cq = r(q.x + x, q.y, w, q.h - 1.0);
+            if self.hot(&Hit::Column(c)) {
+                self.g().fill(cq, self.theme.hover);
+            }
+            let right = c == Col::Size;
+            self.g().text(c.title(), cq.inset(if c == Col::Name { 14.0 } else { 8.0 }, 0.0), if right { F::SmallRight } else { F::SmallLeft }, self.theme.sub);
+            if c.sort() == Some(look.sort) {
+                self.g().text(if look.desc { "\u{E70D}" } else { "\u{E70E}" }, r(cq.x + w / 2.0 - 8.0, cq.y - 1.0, 16.0, 10.0), F::IconSmall, self.theme.sub);
+            }
+            self.g().fill(r(cq.right() - 1.0, q.y + 6.0, 1.0, q.h - 12.0), self.theme.line);
+            self.hit(cq, Hit::Column(c));
+        }
+        for &(c, x, w) in cols {
+            self.hit(r(q.x + x + w - 4.0, q.y, 8.0, q.h), Hit::ColumnEdge(c));
+        }
+        self.g().fill(r(q.x, q.bottom() - 1.0, q.w, 1.0), self.theme.line);
+    }
+
+    fn draw_item(&mut self, pos: usize, q: R, cols: &[(Col, f32, f32)]) {
+        let t = &self.tabs[self.cur];
+        let Some(i) = t.at(pos) else { return };
+        let e = t.list.entries[i];
+        let (sel, focus, view, dir) = (t.sel[i], t.focus == pos, t.look.view, t.is_folder(i));
+        let path = t.path(i);
+        let name = self.display_name(i);
+        let t = &self.tabs[self.cur];
+        let cut = self.cut.contains(&path);
+        let alpha = if cut || e.attrs & engine::ATTR_HIDDEN != 0 { 0.5 } else { 1.0 };
+        let cloud = t.cloud(i);
+        let (type_name, folder) = (t.type_of(i).to_string(), t.list.name(i).rsplit_once('\\').map_or(String::new(), |x| x.0.to_string()));
+        let space = t.virt.get(i).and_then(|v| v.space);
+        if crate::cloud::needs_shell(e.attrs, e.tag) {
+            self.want_folder_state(i);
+        }
+
+        let back = q.inset(if view == View::Details { 4.0 } else { 2.0 }, 1.0);
+        if sel || self.drop_on.as_deref() == Some(path.as_str()) {
+            self.g().round(back, 4.0, self.theme.sel);
+        } else if self.hot(&Hit::Item(pos)) {
+            self.g().round(back, 4.0, self.theme.hover);
+        }
+        if focus && self.keys {
+            self.g().frame(back, 4.0, self.theme.text & 0x00ffffff | 0x90000000, 1.0);
+        }
+        self.hit_in(back, self.items, Hit::Item(pos));
+        let editing = self.renaming == Some(pos);
+        let (tc, sc) = if alpha < 1.0 { (self.theme.sub, self.theme.sub) } else { (self.theme.text, self.theme.sub) };
+
+        match view {
+            View::Details => {
+                let compact = q.h < 28.0;
+                for &(c, x, w) in cols {
+                    let cq = r(q.x + x, q.y, w, q.h);
+                    let inner = cq.inset(8.0, 0.0);
+                    match c {
+                        Col::Name => {
+                            self.item_icon(i, r(cq.x + 14.0, cq.y + (q.h - 16.0) / 2.0, 16.0, 16.0), 16.0, alpha);
+                            let nq = r(cq.x + 38.0, cq.y, w - 42.0, q.h);
+                            if editing {
+                                self.place_rename(r(nq.x - 3.0, q.y + if compact { 2.0 } else { 5.0 }, nq.w, q.h - if compact { 4.0 } else { 10.0 }), false);
+                            } else {
+                                self.g().text(&name, nq, F::Left, tc);
+                            }
+                        }
+                        Col::Status => self.cloud_mark(cloud, r(cq.x + 8.0, cq.y + (q.h - 16.0) / 2.0, 16.0, 16.0)),
+                        Col::Folder => self.g().text(&folder, inner, F::Left, sc),
+                        Col::Modified => self.g().text(&engine::format_time(e.modified), inner, F::Left, sc),
+                        Col::Created => self.g().text(&engine::format_time(e.created), inner, F::Left, sc),
+                        Col::Type => self.g().text(&type_name, inner, F::Left, sc),
+                        Col::Size => {
+                            if !dir || e.tag == engine::DIR_SIZED {
+                                self.g().text(&engine::format_size(e.size), inner, F::Right, sc);
+                            } else if let Some((free, total)) = space {
+                                self.g().text(&format!("{} free of {}", engine::format_bytes(free), engine::format_bytes(total)), inner, F::Right, sc);
+                            }
+                        }
+                    }
+                }
+            }
+            View::ExtraLarge | View::Large | View::Medium => {
+                let s = view.icon();
+                let iq = r(q.x + (q.w - s) / 2.0, q.y + 6.0, s, s);
+                self.item_icon(i, iq, s, alpha);
+                let nq = r(q.x + 6.0, iq.bottom() + 6.0, q.w - 12.0, q.bottom() - iq.bottom() - 8.0);
+                if editing {
+                    self.place_rename(r(nq.x, nq.y, nq.w, 22.0), true);
+                } else {
+                    self.g().text(&name, nq, F::Label, tc);
+                }
+                if cloud != CloudState::None {
+                    self.cloud_mark(cloud, r(q.x + 6.0, iq.bottom() - 14.0, 16.0, 16.0));
+                }
+            }
+            View::Small | View::List => {
+                self.item_icon(i, r(q.x + 8.0, q.y + (q.h - 16.0) / 2.0, 16.0, 16.0), 16.0, alpha);
+                let nq = r(q.x + 32.0, q.y, q.w - 38.0, q.h);
+                if editing {
+                    self.place_rename(nq.inset(-3.0, 3.0), false);
+                } else {
+                    self.g().text(&name, nq, F::Left, tc);
+                }
+            }
+            View::Tiles | View::Content => {
+                let s = view.icon();
+                self.item_icon(i, r(q.x + 10.0, q.y + (q.h - s) / 2.0, s, s), s, alpha);
+                let x = q.x + s + 20.0;
+                let tw = if view == View::Tiles { q.right() - x - 8.0 } else { q.w * 0.5 };
+                if editing {
+                    self.place_rename(r(x - 3.0, q.y + 8.0, tw, 22.0), false);
+                } else {
+                    self.g().text(&name, r(x, q.y + 8.0, tw, 18.0), F::Left, tc);
+                }
+                if let Some((free, total)) = space {
+                    let b = r(x, q.y + 29.0, tw, 11.0);
+                    let used = 1.0 - free as f32 / total.max(1) as f32;
+                    self.g().round(b, 2.0, self.theme.line);
+                    self.g().round(r(b.x, b.y, b.w * used, b.h), 2.0, if used > 0.9 { 0xffda2626 } else { self.theme.accent });
+                    self.g().text(&format!("{} free of {}", engine::format_bytes(free), engine::format_bytes(total)), r(x, q.y + 42.0, tw, 16.0), F::SmallLeft, sc);
+                } else {
+                    self.g().text(&type_name, r(x, q.y + 26.0, tw, 16.0), F::SmallLeft, sc);
+                    if !dir {
+                        let sq = if view == View::Tiles { r(x, q.y + 42.0, tw, 16.0) } else { r(q.right() - 220.0, q.y + 26.0, 200.0, 16.0) };
+                        self.g().text(&engine::format_bytes(e.size), sq, if view == View::Tiles { F::SmallLeft } else { F::SmallRight }, sc);
+                    }
+                    if view == View::Content {
+                        self.g().text(&engine::format_time(e.modified), r(q.right() - 220.0, q.y + 8.0, 200.0, 16.0), F::SmallRight, sc);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same marks Explorer's Status column uses.
+    fn cloud_mark(&self, s: CloudState, q: R) {
+        const GREEN: u32 = 0xff0f9d58;
+        let g = self.g();
+        match s {
+            CloudState::None => {}
+            CloudState::AlwaysAvailable => {
+                g.round(q, 8.0, GREEN);
+                g.text("\u{E73E}", q, F::IconSmall, 0xffffffff);
+            }
+            CloudState::Available => {
+                g.frame(q, 8.0, GREEN, 1.2);
+                g.text("\u{E73E}", q, F::IconSmall, GREEN);
+            }
+            CloudState::OnlineOnly => g.text("\u{E753}", q.inset(-2.0, -2.0), F::Icon, 0xff2f8fdd),
+            CloudState::Pending => g.text("\u{E895}", q.inset(-2.0, -2.0), F::Icon, 0xff2f8fdd),
+            CloudState::Excluded => g.text("\u{E738}", q, F::IconSmall, self.theme.sub),
+        }
+    }
+
+    // -------------------------------------------------------------- side pane
+
+    fn draw_side(&mut self, q: R) {
+        self.g().fill(q, self.theme.back);
+        self.g().fill(r(q.x, q.y, 1.0, q.h), self.theme.line);
+        self.hit(q, Hit::Side);
+        self.side_rect = q;
+        let t = &self.tabs[self.cur];
+        let sel = t.selected();
+        if self.set.side == Side::Preview {
+            self.draw_preview(q);
+        } else if let [i] = sel[..] {
+            let e = t.list.entries[i];
+            let dir = t.is_folder(i);
+            let mut rows = vec![("Type", t.type_of(i).to_string())];
+            if !dir || e.tag == engine::DIR_SIZED {
+                rows.push(("Size", engine::format_bytes(e.size)));
+            }
+            if e.modified > 0 {
+                rows.push(("Date modified", engine::format_time(e.modified)));
+            }
+            if e.created > 0 {
+                rows.push(("Date created", engine::format_time(e.created)));
+            }
+            if t.cloud(i) != CloudState::None {
+                rows.push(("Availability", t.cloud(i).label().into()));
+            }
+            rows.push(("Location", t.path(i).rsplit_once('\\').map_or(String::new(), |x| x.0.to_string())));
+            let name = self.display_name(i);
+            self.item_icon(i, r(q.x + (q.w - 200.0) / 2.0, q.y + 16.0, 200.0, 200.0), 256.0, 1.0);
+            self.g().text(&name, r(q.x + 18.0, q.y + 232.0, q.w - 36.0, 48.0), F::Title, self.theme.text);
+            let mut y = q.y + 290.0;
+            for (k, v) in rows {
+                self.g().text(k, r(q.x + 18.0, y, 96.0, 22.0), F::SmallLeft, self.theme.sub);
+                self.g().text(&v, r(q.x + 116.0, y, q.w - 130.0, 22.0), F::SmallLeft, self.theme.text);
+                y += 26.0;
+            }
+        } else {
+            let (title, n) = (t.title.clone(), if sel.is_empty() { format!("{} items", t.order.len()) } else { format!("{} items selected", sel.len()) });
+            self.g().text(&title, r(q.x + 18.0, q.y + 20.0, q.w - 36.0, 48.0), F::Title, self.theme.text);
+            self.g().text(&n, r(q.x + 18.0, q.y + 70.0, q.w - 36.0, 22.0), F::SmallLeft, self.theme.sub);
+        }
+        self.hit(r(q.x - 4.0, q.y, 8.0, q.h), Hit::SideEdge);
+    }
+
+    fn draw_preview(&mut self, q: R) {
+        let what = std::mem::replace(&mut self.preview, Preview::None);
+        let (text, sub) = (self.theme.text, self.theme.sub);
+        let name = self.preview_path.rsplit('\\').find(|s| !s.is_empty()).unwrap_or("").to_string();
+        let head = r(q.x + 16.0, q.y + 12.0, q.w - 32.0, 20.0);
+        let under = r(q.x + 16.0, q.y + 32.0, q.w - 32.0, 18.0);
+        let body = r(q.x + 1.0, q.y + 60.0, q.w - 1.0, q.h - 60.0);
+        let max = |h: f32| (h - body.h + 12.0).max(0.0);
+        match &what {
+            Preview::None | Preview::Handler => {}
+            Preview::Note(n) => self.g().text(n, q.inset(16.0, 16.0), F::Center, sub),
+            Preview::Picture { image, w, h } => {
+                self.g().text(&name, head, F::Bold, text);
+                if *w > 0 {
+                    self.g().text(&format!("{w} × {h}"), under, F::SmallLeft, sub);
+                }
+                if self.preview_bmp.is_none() {
+                    self.preview_bmp = self.g().bitmap(image);
+                }
+                if let Some(b) = &self.preview_bmp {
+                    self.g().image(b, body.inset(15.0, 6.0), 1.0);
+                }
+            }
+            Preview::Text { lines, cut } => {
+                self.g().text(&name, head, F::Bold, text);
+                self.g().text(&format!("{} lines{}", lines.len(), if *cut { " (start of the file)" } else { "" }), under, F::SmallLeft, sub);
+                self.side_scroll = self.side_scroll.min(max(lines.len() as f32 * 16.0));
+                let g = self.g();
+                g.clip(body);
+                let first = (self.side_scroll / 16.0) as usize;
+                for (k, l) in lines.iter().enumerate().skip(first).take((body.h / 16.0) as usize + 2) {
+                    g.text(l, r(body.x + 15.0, body.y + k as f32 * 16.0 - self.side_scroll, body.w - 20.0, 16.0), F::Mono, text);
+                }
+                g.unclip();
+            }
+            Preview::Folder { items, folders, files, bytes } => {
+                self.g().text(&name, head, F::Bold, text);
+                let s = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+                self.g().text(&format!("{}, {}, {}", s(*folders, "folder"), s(*files, "file"), engine::format_bytes(*bytes)), under, F::SmallLeft, sub);
+                if items.is_empty() {
+                    self.g().text("This folder is empty.", r(body.x, body.y + 20.0, body.w, 24.0), F::Center, sub);
+                }
+                self.side_scroll = self.side_scroll.min(max(items.len() as f32 * 24.0));
+                self.g().clip(body);
+                let first = (self.side_scroll / 24.0) as usize;
+                let px = (16.0 * self.scale).round() as i32;
+                for (k, c) in items.iter().enumerate().skip(first).take((body.h / 24.0) as usize + 2) {
+                    let l = r(body.x + 8.0, body.y + k as f32 * 24.0 - self.side_scroll, body.w - 14.0, 24.0);
+                    if self.hot(&Hit::Child(k)) {
+                        self.g().round(l, 4.0, self.theme.hover);
+                    }
+                    let ext = c.name.rfind('.').map(|p| c.name[p..].to_lowercase()).unwrap_or_default();
+                    let path = crate::shell::join(&self.preview_path, &c.name);
+                    let key = if matches!(ext.as_str(), ".exe" | ".ico" | ".lnk" | ".url") { format!("i|{px}|{path}") } else { format!("e|{px}|{}", if c.dir { "\\" } else { &ext }) };
+                    self.draw_image(key, &path, px, false, false, r(l.x + 7.0, l.y + 4.0, 16.0, 16.0), 1.0);
+                    let size = if c.dir { String::new() } else { engine::format_bytes(c.size) };
+                    let sw = if c.dir { 0.0 } else { 74.0 };
+                    self.g().text(&c.name, r(l.x + 30.0, l.y, l.w - 36.0 - sw, l.h), F::Left, text);
+                    self.g().text(&size, r(l.right() - 76.0, l.y, 70.0, l.h), F::SmallRight, sub);
+                    self.hit_in(l, body, Hit::Child(k));
+                }
+                self.g().unclip();
+            }
+        }
+        self.preview = what;
+    }
+
+    // -------------------------------------------------------------- icons
+
+    fn folder_icon(&mut self, path: &str, plain: bool, q: R) {
+        // Plain folders share one icon; known folders and drives have their own.
+        let _ = plain;
+        let px = (q.w * self.scale).round() as i32;
+        self.draw_image(format!("i|{px}|{path}"), path, px, false, false, q, 1.0);
+    }
+
+    fn item_icon(&mut self, i: usize, q: R, size: f32, alpha: f32) {
+        let t = &self.tabs[self.cur];
+        let e = t.list.entries[i];
+        let path = t.path(i);
+        let virt = !t.virt.is_empty();
+        let px = (size * self.scale).round() as i32;
+        let ext = t.list.ext(i);
+        let own = virt || matches!(ext.as_str(), ".exe" | ".lnk" | ".url" | ".ico" | ".cur" | ".ani" | ".scr" | ".msc" | ".cpl" | ".appref-ms" | ".website" | ".library-ms")
+            || e.is_dir() && e.attrs & (1 | engine::ATTR_SYSTEM) != 0; // read-only or system marks a customised folder
+        let key = if own { format!("i|{px}|{path}") } else { format!("e|{px}|{}", if e.is_dir() { "\\" } else { &ext }) };
+        // Large folder icons show what is inside, as Explorer's do.
+        let inside = e.is_dir() && size >= 48.0 && !virt;
+        if size >= 32.0 && !e.is_dir() || inside {
+            let tk = format!("t|{px}|{}|{path}", e.modified);
+            let online = e.attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0 || e.is_dir() && (crate::cloud::is_cloud_tag(e.tag) || path.starts_with(r"\\"));
+            if self.draw_image(tk, &path, px, true, online, q, alpha) {
+                return;
+            }
+        }
+        self.draw_image(key, &path, px, false, false, q, alpha);
+        if ext == ".lnk" || ext == ".url" {
+            let s = (size * 0.4).clamp(9.0, 28.0);
+            let b = r(q.x, q.bottom() - s, s, s);
+            self.g().round(b, 2.0, 0xffffffff);
+            self.g().frame(b, 2.0, 0xffb0b0b0, 1.0);
+            self.g().text("\u{E8A7}", b, F::IconSmall, 0xff1f6fc4);
+        }
+    }
+
+    /// Draw a cached image, or queue it. True when something was drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_image(&mut self, key: String, path: &str, size: i32, thumb: bool, cached_only: bool, q: R, alpha: f32) -> bool {
+        match self.images.get(&key) {
+            Some(Img::Ready(b)) => {
+                self.g().image(b, q, alpha);
+                true
+            }
+            Some(Img::Missing) if !thumb => {
+                // Unreachable share or a path the shell has no icon for.
+                let (f, c) = (F::Icon, self.theme.sub);
+                self.g().text("\u{E8B7}", q, f, c);
+                true
+            }
+            Some(_) => false,
+            None => {
+                if self.images.len() > 6000 {
+                    self.images.retain(|_, v| matches!(v, Img::Waiting));
+                }
+                self.images.insert(key.clone(), Img::Waiting);
+                self.pool.push(Job::Image { key, path: path.into(), size, thumb, cached_only });
+                false
+            }
+        }
+    }
+}
