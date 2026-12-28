@@ -217,6 +217,8 @@ pub struct Tab {
     pub sizes: bool,
     /// Names to select, and whether to start renaming, once loaded.
     pub pending: Option<(Vec<String>, bool)>,
+    /// How far to scroll once loaded, for a tab from another window.
+    pub restore: Option<f32>,
 }
 
 impl Tab {
@@ -224,7 +226,7 @@ impl Tab {
         Tab {
             id, title: loc.title(), loc, back: vec![], fwd: vec![], list: Default::default(), virt: Default::default(), types: vec![], type_names: vec![], order: vec![], groups: vec![],
             sel: vec![], sel_count: 0, focus: 0, anchor: 0, scroll: 0.0, look, query: String::new(), searching: false, loading: true, error: None, note: String::new(), generation: 0,
-            cancel: Default::default(), watch: Default::default(), in_sync: false, folder_states: HashMap::new(), sizes: false, pending: None,
+            cancel: Default::default(), watch: Default::default(), in_sync: false, folder_states: HashMap::new(), sizes: false, pending: None, restore: None,
         }
     }
 

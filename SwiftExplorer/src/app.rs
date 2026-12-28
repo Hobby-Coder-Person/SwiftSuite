@@ -34,6 +34,8 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{Interface, PCSTR, PCWSTR, Ref, Result, implement, w};
 
+pub mod tabs;
+
 const WM_EDIT: u32 = WM_APP + 2;
 const T_SEARCH: usize = 1;
 const T_PREVIEW: usize = 2;
@@ -50,7 +52,7 @@ pub enum Cmd {
     Undo, Redo, SelectAll, SelectNone, Invert, Properties, OpenSel, OpenTab, EmptyBin,
     View(View), Sort(SortBy), Asc, Desc, Group(GroupBy),
     DetailsPane, PreviewPane, NavPane, Compact, Hidden, Extensions, FastIndex, Sizes,
-    KeepLocal, FreeSpace, Terminal, PinHome, Unpin, FullScreen,
+    KeepLocal, FreeSpace, CloudLink, CloudWeb, Terminal, PinHome, Unpin, FullScreen,
     OpenWindow, OpenPlace, RunAs, MakeLink, Zip, Extract, PasteInto, CopyHere, MoveHere, LinkHere,
 }
 
@@ -108,6 +110,7 @@ pub enum Drag {
     Tree,
     Side,
     Column(Col, f32),
+    Tab(tabs::Held),
     Press(Hit),
 }
 
@@ -146,6 +149,11 @@ enum Act {
     Message(String),
     Full,
     Close,
+    /// Show the dragged tab's picture here, or put it away.
+    Ghost(Option<POINT>),
+    HandTab(isize, POINT),
+    TearTab(POINT, f32),
+    MoveWindow,
 }
 
 pub struct App {
@@ -175,6 +183,8 @@ pub struct App {
     pub can_paste: bool,
     pub cut: HashSet<String>,
     pub drop_on: Option<String>,
+    /// Where a tab dragged from another window would go.
+    pub drop_tab: Option<usize>,
     pub addr_open: bool,
     pub addr_rect: R,
     pub renaming: Option<usize>,
@@ -184,6 +194,8 @@ pub struct App {
     pub preview_bmp: Option<ID2D1Bitmap>,
     pub side_scroll: f32,
     preview_token: u64,
+    pub drive: Option<crate::drive::Status>,
+    drive_want: Arc<AtomicBool>,
     tx: Tx,
     rx: Receiver<Msg>,
     acts: Vec<Act>,
@@ -443,6 +455,9 @@ impl App {
                                         self.start_rename();
                                     }
                                 }
+                                if let Some(s) = self.tab().restore.take() {
+                                    self.tab().scroll = s;
+                                }
                                 self.sel_changed();
                             }
                         }
@@ -520,6 +535,15 @@ impl App {
                 }
             }
             Msg::Note(n) => self.tab().note = n,
+            Msg::Drive(d) => self.drive = d,
+            Msg::Address { web, result } => match result {
+                Ok(u) if web => shell::run(&u, "", "", "open"),
+                Ok(u) => {
+                    shell::clip_text(&u);
+                    self.tab().note = "Link copied. Anyone who has it can view the item.".into();
+                }
+                Err(e) => self.tab().note = e,
+            },
             Msg::Preview { token, path, what } => if token == self.preview_token {
                 if path != self.preview_path {
                     self.side_scroll = 0.0;
@@ -684,7 +708,12 @@ impl App {
         let (p, dir) = (t.path(i), t.is_folder(i) || t.virt.get(i).is_some_and(|v| v.folder && v.is_fs));
         // Previewing would download an online-only file.
         if !dir && (t.cloud(i) == CloudState::OnlineOnly || t.list.entries[i].attrs & cloud::ATTR_RECALL_ON_DATA != 0) {
-            return note(self, "This file is online-only. Open it to download it.");
+            if !self.in_drive(&p) {
+                return note(self, work::ONLINE_ONLY);
+            }
+            let (k, q) = (self.scale, self.side_rect);
+            let px = |v: f32| (v * k).max(64.0) as u32;
+            return work::online_preview(self.tx.clone(), self.preview_token, p, (px(q.w - 32.0), px(q.h - 90.0)));
         }
         if p.starts_with("::") {
             return note(self, "No preview available.");
@@ -692,6 +721,23 @@ impl App {
         let px = |v: f32| (v * self.scale).max(64.0) as u32;
         let q = self.side_rect;
         work::preview(self.tx.clone(), self.preview_token, p, dir, self.set.hidden, (px(q.w - 32.0), px(q.h - 90.0)));
+    }
+
+    /// Whether SwiftDrive is running and syncs this item.
+    fn in_drive(&self, p: &str) -> bool {
+        self.drive.as_ref().is_some_and(|d| d.covers(p))
+    }
+
+    /// Follow SwiftDrive while a synced folder is on screen.
+    pub fn watch_drive(&mut self) {
+        let on = self.tabs[self.cur].in_sync;
+        if on && !self.drive_want.load(Relaxed) {
+            // A new flag each time, so that an old follower still going stays stopped.
+            self.drive_want = Arc::new(AtomicBool::new(true));
+            work::follow_drive(self.tx.clone(), self.drive_want.clone());
+        } else if !on {
+            self.drive_want.store(false, Relaxed);
+        }
     }
 
     fn sel_paths(&self) -> Vec<String> {
@@ -872,7 +918,12 @@ impl App {
             }
             Cmd::MenuCloud => {
                 let p = self.below(c);
-                self.acts.push(Act::Menu(vec![M::Item("Always keep on this device", Cmd::KeepLocal, false, has), M::Item("Free up space", Cmd::FreeSpace, false, has)], p));
+                let mut m = vec![M::Item("Always keep on this device", Cmd::KeepLocal, false, has), M::Item("Free up space", Cmd::FreeSpace, false, has)];
+                if self.in_drive(&self.tabs[self.cur].loc.path) {
+                    let one = self.tabs[self.cur].sel_count == 1;
+                    m.extend([M::Sep, M::Item("Copy OneDrive link", Cmd::CloudLink, false, one), M::Item("View online", Cmd::CloudWeb, false, one)]);
+                }
+                self.acts.push(Act::Menu(m, p));
             }
             Cmd::MenuMore => {
                 let p = self.below(c);
@@ -999,6 +1050,12 @@ impl App {
                 let id = self.tabs[self.cur].id;
                 work::pin(self.tx.clone(), id, dir, self.sel_paths(), c == Cmd::KeepLocal);
             }
+            Cmd::CloudLink | Cmd::CloudWeb => {
+                if let [p] = &self.sel_paths()[..] {
+                    work::address(self.tx.clone(), p.clone(), c == Cmd::CloudWeb);
+                    self.tab().note = if c == Cmd::CloudLink { "Making a link…" } else { "Opening OneDrive…" }.into();
+                }
+            }
             Cmd::Terminal => shell::run("wt.exe", &format!("-d \"{}\"", dir.trim_end_matches('\\')), "", "open"),
             Cmd::PinHome => {
                 let p = if has { self.sel_pidls() } else { Pidl::parse(&dir).into_iter().collect() };
@@ -1103,6 +1160,9 @@ impl App {
         }
         if t.in_sync {
             v.extend([Row::sep(), item("Always &keep on this device", Cmd::KeepLocal), item("&Free up space", Cmd::FreeSpace)]);
+            if one && self.in_drive(&t.path(sel[0])) {
+                v.extend([item("Copy OneDrive &link", Cmd::CloudLink), item("View onl&ine", Cmd::CloudWeb)]);
+            }
         }
         v.extend([Row::sep(), item("P&roperties\tAlt+Enter", Cmd::Properties)]);
         let tools: Vec<Tool> = vec![
@@ -1425,7 +1485,10 @@ impl App {
         self.acts.push(Act::Focus(self.hwnd));
         unsafe { SetCapture(self.hwnd) };
         match h {
-            Hit::Tab(i) => self.switch(i),
+            Hit::Tab(i) => {
+                self.switch(i);
+                self.grab_tab(x, y);
+            }
             Hit::Item(p) => {
                 if double {
                     self.drag = Drag::None;
@@ -1514,6 +1577,7 @@ impl App {
                 },
                 _ => {}
             },
+            Drag::Tab(h) => self.drop_tab(h, x, y),
             Drag::Side => self.sel_changed(), // the picture may now need more pixels
             _ => {}
         }
@@ -1536,6 +1600,7 @@ impl App {
                 }
             }
             Drag::Band { .. } => self.band_to(x, y),
+            Drag::Tab(_) => self.drag_tab(x, y),
             Drag::Scroll { grab } => if let Some(b) = &self.bar {
                 let p = if b.sideways { x } else { y } - b.start - grab;
                 let v = (p / (b.len - b.thumb).max(1.0)).clamp(0.0, 1.0) * b.max;
@@ -1558,7 +1623,7 @@ impl App {
             }
             _ => {
                 let h = self.target(x, y);
-                if h != self.hover {
+                if self.drop_tab.take().is_some() || h != self.hover {
                     self.hover = h;
                     self.redraw();
                 }
@@ -1757,6 +1822,7 @@ impl App {
                 self.acts.push(Act::Focus(self.edits[E_FIND]));
                 return true;
             }
+            VK_ESCAPE if self.cancel_tab() => return true,
             VK_ESCAPE => {
                 self.tab().clear_sel();
                 self.cut.clear();
@@ -1910,7 +1976,7 @@ fn glyph(c: Cmd) -> &'static str {
         Cmd::OpenTab => "\u{E8A0}", Cmd::OpenWindow | Cmd::NewWindow => "\u{E8A7}", Cmd::OpenPlace => "\u{ED25}", Cmd::RunAs => "\u{E7EF}",
         Cmd::Cut => "\u{E8C6}", Cmd::Copy => "\u{E8C8}", Cmd::Paste | Cmd::PasteInto => "\u{E77F}", Cmd::PasteLink | Cmd::MakeLink => "\u{E71B}", Cmd::CopyPath => "\u{E62F}",
         Cmd::PinHome => "\u{E718}", Cmd::Unpin => "\u{E77A}", Cmd::Terminal => "\u{E756}", Cmd::Zip => "\u{E7B8}", Cmd::Extract => "\u{E8B7}",
-        Cmd::KeepLocal => "\u{E73E}", Cmd::FreeSpace => "\u{E753}", Cmd::Properties => "\u{E90F}", Cmd::Refresh => "\u{E72C}", Cmd::Undo => "\u{E7A7}", Cmd::Redo => "\u{E7A6}",
+        Cmd::KeepLocal => "\u{E73E}", Cmd::FreeSpace => "\u{E753}", Cmd::CloudLink => "\u{E71B}", Cmd::CloudWeb => "\u{E774}", Cmd::Properties => "\u{E90F}", Cmd::Refresh => "\u{E72C}", Cmd::Undo => "\u{E7A7}", Cmd::Redo => "\u{E7A6}",
         Cmd::NewFolder => "\u{E8F4}", Cmd::NewText => "\u{E8A5}", Cmd::EmptyBin | Cmd::Delete => "\u{E74D}", Cmd::Rename => "\u{E8AC}", Cmd::SelectAll => "\u{E8B3}",
         _ => "",
     }
@@ -1999,6 +2065,10 @@ fn run_acts(hwnd: HWND) {
                 }
             }
             Act::Full => full_screen(hwnd),
+            Act::Ghost(pt) => tabs::ghost(hwnd, pt),
+            Act::HandTab(to, pt) => tabs::hand_over(hwnd, to, pt),
+            Act::TearTab(pt, off) => tabs::tear_off(hwnd, pt, off),
+            Act::MoveWindow => tabs::move_window(hwnd),
             Act::Close => unsafe {
                 let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             },
@@ -2417,6 +2487,27 @@ fn handle(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
             }
             zero
         }
+        // Mouse taken away in the middle of a drag, for instance by Alt+Tab.
+        WM_CAPTURECHANGED => {
+            with(|a| a.cancel_tab());
+            zero
+        }
+        WM_MOVING => {
+            tabs::moving(h);
+            None
+        }
+        tabs::WM_TAB => {
+            with(|a| {
+                let (x, _) = at_screen(a);
+                let s = (wp.0 != 0).then(|| a.slot(x));
+                if a.drop_tab != s {
+                    a.drop_tab = s;
+                    a.redraw();
+                }
+            });
+            zero
+        }
+        WM_COPYDATA => Some(LRESULT(tabs::receive(h, lp) as isize)),
         WM_MBUTTONUP => {
             with(|a| {
                 let (x, y) = at(a);
@@ -2600,19 +2691,26 @@ pub fn load_settings(text: &str) -> (Settings, Option<[i32; 5]>) {
                 place = n.try_into().ok();
             }
             "look" => {
-                let p: Vec<&str> = v.splitn(5, ',').collect();
-                if let [view, sort, desc, group, path] = p[..]
-                    && let Some(view) = VIEWS.iter().find(|x| format!("{:?}", x.0) == view)
+                if let Some(l) = parse_look(v)
+                    && let Some(path) = v.splitn(5, ',').nth(4)
                 {
-                    let sort = [SortBy::Name, SortBy::Modified, SortBy::Type, SortBy::Size, SortBy::Created, SortBy::Status].into_iter().find(|x| format!("{x:?}") == sort).unwrap_or(SortBy::Name);
-                    let group = [GroupBy::None, GroupBy::Name, GroupBy::Modified, GroupBy::Type, GroupBy::Size].into_iter().find(|x| format!("{x:?}") == group).unwrap_or(GroupBy::None);
-                    s.looks.insert(path.into(), Look { view: view.0, sort, desc: desc == "true", group });
+                    s.looks.insert(path.into(), l);
                 }
             }
             _ => {}
         }
     }
     (s, place)
+}
+
+/// "view,sort,descending,group", as `settings_text` writes it; more may follow.
+fn parse_look(v: &str) -> Option<Look> {
+    let p: Vec<&str> = v.splitn(5, ',').collect();
+    let [view, sort, desc, group, ..] = p[..] else { return None };
+    let view = VIEWS.iter().find(|x| format!("{:?}", x.0) == view)?.0;
+    let sort = [SortBy::Name, SortBy::Modified, SortBy::Type, SortBy::Size, SortBy::Created, SortBy::Status].into_iter().find(|x| format!("{x:?}") == sort).unwrap_or(SortBy::Name);
+    let group = [GroupBy::None, GroupBy::Name, GroupBy::Modified, GroupBy::Type, GroupBy::Size].into_iter().find(|x| format!("{x:?}") == group).unwrap_or(GroupBy::None);
+    Some(Look { view, sort, desc: desc == "true", group })
 }
 
 pub fn settings_text(s: &Settings, place: [i32; 5]) -> String {
@@ -2644,12 +2742,22 @@ fn save(h: HWND) {
 
 // -------------------------------------------------------------- start
 
-pub fn run(start: Vec<String>, timing: bool) -> Result<()> {
+pub fn run(mut start: Vec<String>, timing: bool) -> Result<()> {
     let started = std::time::Instant::now();
     engine::expose_placeholders();
     shell::com_init();
     let text = settings_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let (set, place) = load_settings(&text);
+    let (set, mut place) = load_settings(&text);
+    // A tab dragged out of another window: where to appear, and the tab.
+    let mut torn = None;
+    if start.first().is_some_and(|a| a == "--tab") && start.len() == 3 {
+        torn = start.pop();
+        let n: Vec<i32> = start[1].split(',').filter_map(|v| v.parse().ok()).collect();
+        if let [x, y, w, h] = n[..] {
+            place = Some([x, y, w, h, 0]);
+        }
+        start.clear();
+    }
     unsafe {
         let inst = GetModuleHandleW(None)?;
         let mut icon = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
@@ -2675,7 +2783,7 @@ pub fn run(start: Vec<String>, timing: bool) -> Result<()> {
         let mut app = App {
             hwnd, gfx: Some(Gfx::new()?), theme: Theme::new(false, 0), scale, client: (c.right as u32, c.bottom as u32), maximized: false, tabs: vec![], cur: 0, tree: vec![], tree_scroll: 0.0, tree_h: 0.0, set,
             hits: vec![], hover: None, images: HashMap::new(), images_wanted: 0, pool: Pool::new(tx.clone()), content: R::default(), items: r(0.0, 0.0, 800.0, 600.0), bar: None, band: None, drag: Drag::None, keys: false,
-            can_paste: false, cut: HashSet::new(), drop_on: None, addr_open: false, addr_rect: R::default(), renaming: None, side_rect: R::default(), preview: Preview::None, preview_path: String::new(), preview_bmp: None, side_scroll: 0.0, preview_token: 0, tx, rx, acts: vec![], edits: [HWND::default(); 4], edit_sel: None,
+            can_paste: false, cut: HashSet::new(), drop_on: None, drop_tab: None, addr_open: false, addr_rect: R::default(), renaming: None, side_rect: R::default(), preview: Preview::None, preview_path: String::new(), preview_bmp: None, side_scroll: 0.0, preview_token: 0, drive: None, drive_want: Default::default(), tx, rx, acts: vec![], edits: [HWND::default(); 4], edit_sel: None,
             font: HFONT::default(), brush: HBRUSH::default(), next_id: 0, typed: String::new(), undo: vec![], redo: vec![], wheel: 0, states_asked: HashSet::new(), started, timing, timed: timing, running: 0, last_op: std::time::Instant::now(), undo_later: false,
         };
         step("graphics");
@@ -2683,7 +2791,8 @@ pub fn run(start: Vec<String>, timing: bool) -> Result<()> {
         app.make_edits();
         app.build_tree();
         step("controls");
-        for p in if start.is_empty() { vec![HOME.to_string()] } else { start } {
+        let torn = torn.is_some_and(|t| app.take_tab(&t, 0));
+        for p in if torn { vec![] } else if start.is_empty() { vec![HOME.to_string()] } else { start } {
             app.open_tab(&p, true);
         }
         APP.set(Some(app));

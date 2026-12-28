@@ -99,13 +99,24 @@ impl App {
         }
     }
 
+    pub fn tab_w(&self) -> f32 {
+        ((self.client.0 as f32 / self.scale - CAP_W * 3.0 - 90.0) / self.tabs.len() as f32).clamp(60.0, 230.0)
+    }
+
     fn draw_title(&mut self, w: f32) {
         let n = self.tabs.len();
-        let tw = ((w - CAP_W * 3.0 - 90.0) / n as f32).clamp(60.0, 230.0);
-        let mut x = 8.0;
-        for i in 0..n {
-            let q = r(x, 8.0, tw, TITLE_H - 8.0);
+        let tw = self.tab_w();
+        let end = 8.0 + n as f32 * (tw + 2.0);
+        // A dragged tab follows the pointer, above the others.
+        let held = if let Drag::Tab(h) = &self.drag && h.moving { Some((h.left(), h.out)) } else { None };
+        let cur = self.cur;
+        for i in (0..n).filter(|&i| i != cur).chain([cur]) {
             let on = i == self.cur;
+            let mut x = 8.0 + i as f32 * (tw + 2.0);
+            if let (true, Some((left, false))) = (on, held) {
+                x = left.clamp(8.0, end - tw - 2.0);
+            }
+            let q = r(x, 8.0, tw, TITLE_H - 8.0);
             if on {
                 self.g().round(r(q.x, q.y, q.w, q.h + 8.0), 8.0, self.theme.bar);
             } else if self.hot(&Hit::Tab(i)) || self.hot(&Hit::TabClose(i)) {
@@ -122,9 +133,15 @@ impl App {
             }
             self.g().text("\u{E8BB}", c, F::IconSmall, self.theme.sub);
             self.hit(c, Hit::TabClose(i));
-            x += tw + 2.0;
+            if on && held.is_some_and(|h| h.1) {
+                // On its way to another window.
+                self.g().fill(q, self.theme.back & 0xffffff | 0x99000000);
+            }
         }
-        self.button(r(x + 4.0, 10.0, 28.0, 26.0), "\u{E710}", "", Hit::Cmd(Cmd::NewTab), true);
+        if let Some(k) = self.drop_tab {
+            self.g().round(r(6.0 + k as f32 * (tw + 2.0), 10.0, 3.0, TITLE_H - 14.0), 1.5, self.theme.accent);
+        }
+        self.button(r(end + 4.0, 10.0, 28.0, 26.0), "\u{E710}", "", Hit::Cmd(Cmd::NewTab), true);
         let max = if self.maximized { "\u{E923}" } else { "\u{E922}" };
         for (k, (gl, hh)) in [("\u{E921}", Hit::Min), (max, Hit::Max), ("\u{E8BB}", Hit::Close)].into_iter().enumerate() {
             let q = r(w - CAP_W * (3 - k) as f32, 0.0, CAP_W, 32.0);
@@ -281,6 +298,7 @@ impl App {
     }
 
     fn draw_status(&mut self, q: R) {
+        self.watch_drive();
         self.g().fill(q, self.theme.back);
         let t = &self.tabs[self.cur];
         let n = t.order.len();
@@ -297,6 +315,11 @@ impl App {
         }
         if !t.note.is_empty() {
             s += &format!("    |    {}", t.note);
+        }
+        if let Some(d) = &self.drive
+            && d.covers(&t.loc.path)
+        {
+            s += &format!("    |    OneDrive: {}", d.text);
         }
         self.g().text(&s, r(14.0, q.y, q.w - 110.0, q.h), F::SmallLeft, self.theme.sub);
         for (k, (gl, v)) in [("\u{E8FD}", View::Details), ("\u{E8A9}", View::Large)].into_iter().enumerate() {

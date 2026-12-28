@@ -84,3 +84,18 @@ Things that cost time to find:
   size has to be compared with the bin's limit first.
 - Moving a folder that has something open inside it fails with "access denied",
   the same as missing permission.
+
+## Moving tabs between windows
+
+Each window is its own process. A dragged tab goes over as text in a
+`WM_COPYDATA` message: folder, view, history, selection, scroll position and
+search. It is closed in the old window only after the other one has answered
+that it has it, so a refusal (an older build, a window run as administrator)
+leaves the tab where it was. A tab that is pulled out starts a new process with
+the same text on its command line, which limits it to about 32,000 characters.
+
+- The only tab of a window drags the whole window with `SC_MOVE | HTCAPTION`,
+  so that Windows' snapping still works. That loop ends at once unless a real
+  mouse button is held, so posted messages cannot test it.
+- Windows sends the capturing window the real pointer position whenever windows
+  below change. Simulated drags are only reliable on a desktop of their own.

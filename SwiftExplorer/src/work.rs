@@ -48,6 +48,10 @@ pub enum Msg {
     Image { key: String, image: Option<Image> },
     FolderState { dir: String, name: String, state: CloudState },
     Preview { token: u64, path: String, what: Preview },
+    /// What SwiftDrive is doing; None when it is not running.
+    Drive(Option<crate::drive::Status>),
+    /// An address SwiftDrive was asked for; `web` means open it, else copy it.
+    Address { web: bool, result: Result<String, String> },
     /// An error from a background job, for the status bar.
     Note(String),
     Sizes { tab: u64, dir: String, result: Result<HashMap<String, u64>, String> },
@@ -267,6 +271,38 @@ pub fn preview(tx: Tx, token: u64, path: String, dir: bool, hidden: bool, px: (u
         tx.send(Msg::Preview { token, path, what });
     });
 }
+
+/// Follow SwiftDrive's state for as long as `want` stays set.
+pub fn follow_drive(tx: Tx, want: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut last = None;
+        while want.load(Relaxed) {
+            let now = crate::drive::status();
+            if last.as_ref() != Some(&now) {
+                last = Some(now.clone());
+                tx.send(Msg::Drive(now));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+}
+
+pub fn address(tx: Tx, path: String, web: bool) {
+    std::thread::spawn(move || tx.send(Msg::Address { web, result: crate::drive::address(&path, web) }));
+}
+
+/// Preview an online-only file without downloading it.
+pub fn online_preview(tx: Tx, token: u64, path: String, px: (u32, u32)) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        let what = match crate::drive::thumbnail(&path).ok().and_then(|p| preview::picture(&p, px).ok()) {
+            Some((image, ..)) => Preview::Picture { image, w: 0, h: 0 },
+            None => Preview::Note(ONLINE_ONLY.into()),
+        };
+        tx.send(Msg::Preview { token, path, what });
+    });
+}
+pub const ONLINE_ONLY: &str = "This file is online-only. Open it to download it.";
 
 /// Something that makes a new item: a shortcut, an archive, an unpacked folder.
 pub fn make(tx: Tx, dir: String, rename: bool, f: impl FnOnce() -> windows_core::Result<Vec<String>> + Send + 'static) {

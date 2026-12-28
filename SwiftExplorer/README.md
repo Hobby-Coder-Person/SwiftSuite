@@ -16,6 +16,7 @@ there to stop following Windows.
 | `engine.rs` | Listing, sorting, search |
 | `mft.rs` | NTFS index and its elevated helper |
 | `cloud.rs` | OneDrive status, keep / free up space |
+| `drive.rs` | SwiftDrive: sync state, links, pictures of online-only files |
 | `menu.rs` | Our menus: a small window that is drawn like the rest |
 | `exts.rs` | Menu entries of other programs, loaded and run on their own thread |
 | `props.rs`, `info.rs` | Properties window; the facts it shows and the changes it makes |
@@ -27,6 +28,7 @@ there to stop following Windows.
 | `model.rs` | Tabs, selection, view layout |
 | `gfx.rs`, `ui.rs` | Drawing |
 | `app.rs` | Input, commands, window |
+| `app/tabs.rs` | Dragging tabs: along the strip, between windows, into a new window |
 
 ## Checks
 
