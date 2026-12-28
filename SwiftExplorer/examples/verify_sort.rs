@@ -5,7 +5,7 @@ use swiftexplorer::engine::*;
 use swiftexplorer::shell::*;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::System::Com::IBindCtx;
-use windows::Win32::UI::Shell::{BHID_SFObject, IShellFolder, ILFindLastID, StrCmpLogicalW};
+use windows::Win32::UI::Shell::{BHID_SFObject, ILFindLastID, IShellFolder, StrCmpLogicalW};
 use windows_core::PCWSTR;
 
 fn main() {
@@ -18,7 +18,8 @@ fn main() {
     let dir = d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_string();
     let p = pidls_in(&dir, &[("z_new_folder".into(), 0), ("a_old_file.txt".into(), 0)]);
     unsafe {
-        let sf: IShellFolder = Pidl::parse(&dir).unwrap().item().unwrap().BindToHandler(None::<&IBindCtx>, &BHID_SFObject).unwrap();
+        let sf: IShellFolder =
+            Pidl::parse(&dir).unwrap().item().unwrap().BindToHandler(None::<&IBindCtx>, &BHID_SFObject).unwrap();
         for (c, n) in [(0, "name"), (1, "size"), (2, "type"), (3, "modified")] {
             let r = sf.CompareIDs(LPARAM(c), ILFindLastID(p[0].0), ILFindLastID(p[1].0));
             println!("{n}: folder vs file = {}", (r.0 & 0xffff) as i16);
@@ -37,6 +38,11 @@ fn main() {
                 bad.push((l.name(w[0] as usize), l.name(w[1] as usize)));
             }
         }
-        println!("{dir}: {} items, {} neighbours out of shell order {:?}", l.len(), bad.len(), &bad[..bad.len().min(6)]);
+        println!(
+            "{dir}: {} items, {} neighbours out of shell order {:?}",
+            l.len(),
+            bad.len(),
+            &bad[..bad.len().min(6)]
+        );
     }
 }

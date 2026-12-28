@@ -30,7 +30,19 @@ pub fn ours(path: &str) -> bool {
         return true;
     }
     let p = path.to_uppercase();
-    [HOME, THIS_PC, RECYCLE, GALLERY, BACKGROUNDS, LIBRARIES, LINUX, NETWORK, "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}"].iter().any(|k| p.strip_prefix(&k.to_uppercase()).is_some_and(|r| r.is_empty() || r.starts_with('\\')))
+    [
+        HOME,
+        THIS_PC,
+        RECYCLE,
+        GALLERY,
+        BACKGROUNDS,
+        LIBRARIES,
+        LINUX,
+        NETWORK,
+        "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
+    ]
+    .iter()
+    .any(|k| p.strip_prefix(&k.to_uppercase()).is_some_and(|r| r.is_empty() || r.starts_with('\\')))
         && !p.contains("{26EE0668-A00A-44D7-9371-BEB064C98683}")
 }
 
@@ -38,7 +50,13 @@ fn unescape(s: &str) -> String {
     let b = s.as_bytes();
     let (mut o, mut i) = (Vec::with_capacity(b.len()), 0);
     while i < b.len() {
-        let hex = (b[i] == b'%').then(|| s.get(i + 1..i + 3).filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        let hex = (b[i] == b'%')
+            .then(|| {
+                s.get(i + 1..i + 3)
+                    .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            })
+            .flatten();
         o.push(hex.unwrap_or(if b[i] == b'+' { b' ' } else { b[i] }));
         i += if hex.is_some() { 3 } else { 1 };
     }
@@ -97,7 +115,15 @@ pub fn opened(arg: &str) -> Option<Ask> {
 fn from_url(u: &str) -> String {
     let mut b = [0u16; 2084];
     let mut n = b.len() as u32;
-    let ok = unsafe { PathCreateFromUrlW(windows_core::PCWSTR(crate::engine::wide(u).as_ptr()), windows_core::PWSTR(b.as_mut_ptr()), &mut n, 0) }.is_ok();
+    let ok = unsafe {
+        PathCreateFromUrlW(
+            windows_core::PCWSTR(crate::engine::wide(u).as_ptr()),
+            windows_core::PWSTR(b.as_mut_ptr()),
+            &mut n,
+            0,
+        )
+    }
+    .is_ok();
     if ok { String::from_utf16_lossy(&b[..n as usize]) } else { u.into() }
 }
 
@@ -105,7 +131,9 @@ fn from_url(u: &str) -> String {
 pub fn to_explorer(what: &str) {
     use std::os::windows::process::CommandExt;
     let dir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let _ = std::process::Command::new(format!(r"{dir}\explorer.exe")).raw_arg(if what.starts_with("::") { format!("shell:{what}") } else { format!("\"{what}\"") }).spawn();
+    let _ = std::process::Command::new(format!(r"{dir}\explorer.exe"))
+        .raw_arg(if what.starts_with("::") { format!("shell:{what}") } else { format!("\"{what}\"") })
+        .spawn();
 }
 
 pub fn class_of(h: HWND) -> String {
@@ -118,11 +146,15 @@ pub fn class_of(h: HWND) -> String {
 pub fn browser_of(h: HWND) -> Option<IWebBrowser2> {
     unsafe {
         let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
-        (0..all.Count().ok()?).filter_map(|i| all.Item(&VARIANT::from(i)).ok()?.cast::<IWebBrowser2>().ok()).find(|b| b.HWND().is_ok_and(|x| x.0 == h.0 as isize))
+        (0..all.Count().ok()?)
+            .filter_map(|i| all.Item(&VARIANT::from(i)).ok()?.cast::<IWebBrowser2>().ok())
+            .find(|b| b.HWND().is_ok_and(|x| x.0 == h.0 as isize))
     }
 }
 pub fn view_of(b: &IWebBrowser2) -> Result<IFolderView> {
-    unsafe { b.cast::<IServiceProvider>()?.QueryService::<IShellBrowser>(&S_TOP_BROWSER)?.QueryActiveShellView()?.cast() }
+    unsafe {
+        b.cast::<IServiceProvider>()?.QueryService::<IShellBrowser>(&S_TOP_BROWSER)?.QueryActiveShellView()?.cast()
+    }
 }
 pub fn place_of(v: &IFolderView) -> Result<Pidl> {
     unsafe { v.GetFolder::<IPersistFolder2>()?.GetCurFolder().map(Pidl) }
@@ -165,8 +197,20 @@ mod tests {
     }
     #[test]
     fn leaves_the_control_panel_to_explorer() {
-        assert!(ours(r"C:\") && ours(r"\\server\x") && ours(THIS_PC) && ours(&format!(r"{LIBRARIES}\Documents.library-ms")) && ours(&RECYCLE.to_lowercase()));
-        for p in ["", "::{26EE0668-A00A-44D7-9371-BEB064C98683}", r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\::{26EE0668-A00A-44D7-9371-BEB064C98683}", "::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", "search-ms:x"] {
+        assert!(
+            ours(r"C:\")
+                && ours(r"\\server\x")
+                && ours(THIS_PC)
+                && ours(&format!(r"{LIBRARIES}\Documents.library-ms"))
+                && ours(&RECYCLE.to_lowercase())
+        );
+        for p in [
+            "",
+            "::{26EE0668-A00A-44D7-9371-BEB064C98683}",
+            r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\::{26EE0668-A00A-44D7-9371-BEB064C98683}",
+            "::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}",
+            "search-ms:x",
+        ] {
             assert!(!ours(p), "{p}");
         }
     }

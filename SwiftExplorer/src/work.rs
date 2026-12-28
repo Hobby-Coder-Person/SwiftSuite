@@ -50,36 +50,97 @@ pub enum Msg {
     Drives,
     /// Yes, that many files are to be opened.
     OpenAll(bool),
-    Tip { path: String, text: String },
-    Loaded { tab: u64, generation: u64, result: Result<Loaded, String> },
+    Tip {
+        path: String,
+        text: String,
+    },
+    Loaded {
+        tab: u64,
+        generation: u64,
+        result: Result<Loaded, String>,
+    },
     /// The address turned out to be a file: open it.
-    IsFile { tab: u64, generation: u64, path: String },
+    IsFile {
+        tab: u64,
+        generation: u64,
+        path: String,
+    },
     Unpinned(Option<String>),
     /// A file of a zip as a file of its own; None when only Windows can do it.
-    Unpacked { path: String, result: Result<Option<String>, String> },
-    Hits { tab: u64, generation: u64, hits: Listing, done: Option<String> },
-    Changed { tab: u64, path: String },
-    Image { key: String, image: Option<Image> },
-    FolderState { dir: String, name: String, state: CloudState },
+    Unpacked {
+        path: String,
+        result: Result<Option<String>, String>,
+    },
+    Hits {
+        tab: u64,
+        generation: u64,
+        hits: Listing,
+        done: Option<String>,
+    },
+    Changed {
+        tab: u64,
+        path: String,
+    },
+    Image {
+        key: String,
+        image: Option<Image>,
+    },
+    FolderState {
+        dir: String,
+        name: String,
+        state: CloudState,
+    },
     /// Values of extra columns, by item name.
-    Props { tab: u64, dir: String, items: Vec<(String, Vec<(u8, crate::columns::Val)>)>, last: bool },
-    Preview { token: u64, path: String, what: Preview },
+    Props {
+        tab: u64,
+        dir: String,
+        items: Vec<(String, Vec<(u8, crate::columns::Val)>)>,
+        last: bool,
+    },
+    Preview {
+        token: u64,
+        path: String,
+        what: Preview,
+    },
     /// A page of the PDF in the preview pane.
-    Page { token: u64, page: usize, image: Option<Image> },
+    Page {
+        token: u64,
+        page: usize,
+        image: Option<Image>,
+    },
     /// What SwiftDrive is doing; None when there is none.
     Drive(Option<Box<crate::drive::Drive>>),
     /// An address SwiftDrive was asked for; `web` means open it, else copy it.
-    Address { web: bool, result: Result<String, String> },
+    Address {
+        web: bool,
+        result: Result<String, String>,
+    },
     /// Where a network device can be set up, if it has a web page.
-    Device { path: String, page: Option<String> },
+    Device {
+        path: String,
+        page: Option<String>,
+    },
     /// Whether Windows lets this computer look for others.
     NetVisible(bool),
     /// An error from a background job, for the status bar.
     Note(String),
-    Sizes { tab: u64, dir: String, result: Result<HashMap<String, u64>, String> },
+    Sizes {
+        tab: u64,
+        dir: String,
+        result: Result<HashMap<String, u64>, String>,
+    },
     /// `more` when the list is still growing.
-    Nav { under: String, items: Vec<NavItem>, more: bool },
-    OpDone { done: OpDone, kind: OpKind, rename: bool, dir: String },
+    Nav {
+        under: String,
+        items: Vec<NavItem>,
+        more: bool,
+    },
+    OpDone {
+        done: OpDone,
+        kind: OpKind,
+        rename: bool,
+        dir: String,
+    },
 }
 
 #[derive(Clone)]
@@ -117,7 +178,9 @@ pub fn within<T: Send + 'static>(ms: u64, f: impl FnOnce() -> T + Send + 'static
 fn reason(e: &windows_core::Error) -> String {
     match WIN32_ERROR(e.code().0 as u32 & 0xffff) {
         ERROR_ACCESS_DENIED => "You don't have permission to open this folder.".into(),
-        ERROR_PATH_NOT_FOUND | ERROR_FILE_NOT_FOUND | ERROR_INVALID_NAME => "This location can't be found. It may have been moved or deleted.".into(),
+        ERROR_PATH_NOT_FOUND | ERROR_FILE_NOT_FOUND | ERROR_INVALID_NAME => {
+            "This location can't be found. It may have been moved or deleted.".into()
+        }
         ERROR_NOT_READY => "There is no disk in this drive.".into(),
         _ => e.message().trim().to_string(),
     }
@@ -158,7 +221,9 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
         }
         if let Some((z, at)) = archive::inside(&loc.path) {
             match archive::list(&z, &at) {
-                Ok(Some((list, virt))) => return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: Some(z) })),
+                Ok(Some((list, virt))) => {
+                    return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: Some(z) }));
+                }
                 Ok(None) => return tx.send(Msg::IsFile { tab, generation, path: loc.path }),
                 // Windows may still make sense of it.
                 Err(_) => {}
@@ -206,7 +271,9 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
             return;
         }
         match r {
-            Ok(Some((list, virt))) => send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: None })),
+            Ok(Some((list, virt))) => {
+                send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: None }))
+            }
             Ok(None) => tx.send(Msg::IsFile { tab, generation, path: loc.path }),
             Err(e) => send(Err(reason(&e))),
         }
@@ -232,7 +299,13 @@ pub fn unpack(tx: Tx, path: String) {
 pub fn watch_bin(tx: Tx, tab: u64, stop: Arc<AtomicBool>) {
     let Some(me) = crate::info::my_sid() else { return };
     for d in engine::fixed_drives() {
-        watch_as(tx.clone(), tab, format!(r"{}\$Recycle.Bin\{me}", d.trim_end_matches('\\')), crate::model::RECYCLE.into(), stop.clone());
+        watch_as(
+            tx.clone(),
+            tab,
+            format!(r"{}\$Recycle.Bin\{me}", d.trim_end_matches('\\')),
+            crate::model::RECYCLE.into(),
+            stop.clone(),
+        );
     }
 }
 
@@ -243,13 +316,27 @@ pub fn watch(tx: Tx, tab: u64, path: String, stop: Arc<AtomicBool>) {
 fn watch_as(tx: Tx, tab: u64, dir: String, path: String, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || unsafe {
         let w = engine::extended(&if dir.ends_with(':') { format!("{dir}\\") } else { dir });
-        let Ok(h) = CreateFileW(PCWSTR(w.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None) else { return };
+        let Ok(h) = CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            None,
+        ) else {
+            return;
+        };
         let Ok(ev) = CreateEventW(None, true, false, PCWSTR::null()) else {
             let _ = CloseHandle(h);
             return;
         };
         let mut buf = vec![0u32; 4096];
-        let what = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+        let what = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_ATTRIBUTES
+            | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE;
         'run: while !stop.load(Relaxed) {
             let mut ov = OVERLAPPED { hEvent: ev, ..Default::default() };
             let _ = ResetEvent(ev);
@@ -302,10 +389,22 @@ fn index_for(path: &str) -> Result<(Arc<Index>, String), String> {
 
 fn index_ready(path: &str) -> bool {
     let d = path.chars().next().unwrap_or(' ').to_ascii_uppercase();
-    INDEXES.try_lock().is_ok_and(|g| g.as_ref().and_then(|m| m.get(&d)).is_some_and(|x| x.1.elapsed() < Duration::from_secs(30)))
+    INDEXES
+        .try_lock()
+        .is_ok_and(|g| g.as_ref().and_then(|m| m.get(&d)).is_some_and(|x| x.1.elapsed() < Duration::from_secs(30)))
 }
 
-pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hidden: bool, fast: bool, flat: bool, cancel: Arc<AtomicBool>) {
+pub fn search(
+    tx: Tx,
+    tab: u64,
+    generation: u64,
+    root: String,
+    query: String,
+    hidden: bool,
+    fast: bool,
+    flat: bool,
+    cancel: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         let start = Instant::now();
         let held = Mutex::new((Listing::default(), Instant::now(), 0usize));
@@ -336,7 +435,8 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
                 for i in 0..l.len() {
                     let (e, name) = (l.entries[i], l.name(i));
                     let low: Vec<char> = name.to_lowercase().chars().collect();
-                    if (hidden || e.attrs & engine::ATTR_HIDDEN == 0) && q.hit(&low, &e, &|| shell::join(&root, &name)) {
+                    if (hidden || e.attrs & engine::ATTR_HIDDEN == 0) && q.hit(&low, &e, &|| shell::join(&root, &name))
+                    {
                         o.push(l.name16(i), e);
                     }
                 }
@@ -359,7 +459,12 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
             for d in engine::fixed_drives() {
                 let full = |l: Listing| {
                     let mut o = Listing::default();
-                    (0..l.len()).for_each(|i| o.push(&d.encode_utf16().chain([92]).chain(l.name16(i).iter().copied()).collect::<Vec<_>>(), l.entries[i]));
+                    (0..l.len()).for_each(|i| {
+                        o.push(
+                            &d.encode_utf16().chain([92]).chain(l.name16(i).iter().copied()).collect::<Vec<_>>(),
+                            l.entries[i],
+                        )
+                    });
                     sink(o);
                 };
                 match index_for(&format!("{d}\\")) {
@@ -379,7 +484,12 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
             return;
         }
         let h = held.into_inner().unwrap();
-        tx.send(Msg::Hits { tab, generation, hits: h.0, done: Some(format!("{} found in {:.2} s{how}", h.2, start.elapsed().as_secs_f32())) });
+        tx.send(Msg::Hits {
+            tab,
+            generation,
+            hits: h.0,
+            done: Some(format!("{} found in {:.2} s{how}", h.2, start.elapsed().as_secs_f32())),
+        });
     });
 }
 
@@ -402,7 +512,12 @@ pub fn pin(tx: Tx, tab: u64, dir: String, paths: Vec<String>, keep: bool) {
     std::thread::spawn(move || {
         let error = paths.iter().filter_map(|p| crate::cloud::set_pinned(p, keep).err()).next();
         if error.is_some() {
-            tx.send(Msg::OpDone { done: OpDone { undo: vec![], created: vec![], error }, kind: OpKind::Do, rename: false, dir: dir.clone() });
+            tx.send(Msg::OpDone {
+                done: OpDone { undo: vec![], created: vec![], error },
+                kind: OpKind::Do,
+                rename: false,
+                dir: dir.clone(),
+            });
         }
         tx.send(Msg::Changed { tab, path: dir });
     });
@@ -410,14 +525,24 @@ pub fn pin(tx: Tx, tab: u64, dir: String, paths: Vec<String>, keep: bool) {
 
 pub fn preview(tx: Tx, token: u64, mut path: String, dir: bool, hidden: bool, px: (u32, u32)) {
     std::thread::spawn(move || {
-        if archive::looks(&path) && let Some((zip, at)) = archive::inside(&path) {
+        if archive::looks(&path)
+            && let Some((zip, at)) = archive::inside(&path)
+        {
             if let Ok(Some((l, _))) = archive::list(&zip, &at) {
                 return tx.send(Msg::Preview { token, path, what: preview::listed(l, true) });
             }
             match archive::copy_of(&path, 256 << 20) {
                 Ok(Some(p)) => path = p,
-                Ok(None) => return tx.send(Msg::Preview { token, path, what: Preview::Note("Open this file to give its password.".into()) }),
-                Err(e) => return tx.send(Msg::Preview { token, path, what: Preview::Note(e.message().trim().to_string()) }),
+                Ok(None) => {
+                    return tx.send(Msg::Preview {
+                        token,
+                        path,
+                        what: Preview::Note("Open this file to give its password.".into()),
+                    });
+                }
+                Err(e) => {
+                    return tx.send(Msg::Preview { token, path, what: Preview::Note(e.message().trim().to_string()) });
+                }
             }
         }
         if !dir && path.to_lowercase().ends_with(".pdf") {
@@ -470,8 +595,10 @@ pub fn follow_drive(tx: Tx, near: Arc<AtomicBool>) {
 }
 
 pub fn tell_drive(tx: Tx, what: crate::drive::Ask) {
-    std::thread::spawn(move || if let Err(e) = crate::drive::tell(what) {
-        tx.send(Msg::Note(e));
+    std::thread::spawn(move || {
+        if let Err(e) = crate::drive::tell(what) {
+            tx.send(Msg::Note(e));
+        }
     });
 }
 
@@ -523,7 +650,11 @@ pub fn watch_tree(tx: Tx, paths: Vec<String>, stop: Arc<AtomicBool>) {
         let (mut hs, mut ps) = (vec![], vec![]);
         for p in paths.into_iter().take(60) {
             let w = engine::extended(&p);
-            if let Ok(h) = FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES) {
+            if let Ok(h) = FindFirstChangeNotificationW(
+                PCWSTR(w.as_ptr()),
+                false,
+                FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES,
+            ) {
                 hs.push(h);
                 ps.push(p);
             }
@@ -563,26 +694,35 @@ pub fn nav(tx: Tx, under: String, hidden: (bool, bool)) {
             shell::com_init();
             let src = if under == "pins" { crate::model::HOME } else { &under };
             let mut out: Vec<NavItem> = vec![];
-            let _ = Pidl::parse(src).and_then(|p| shell::each_virtual(&p, &[], &mut |n, _, v| {
-                let zip = v.parse.to_lowercase().ends_with(".zip");
-                if v.folder && !zip && (under != "pins" || v.is_fs) {
-                    out.push(NavItem { label: String::from_utf16_lossy(n), path: v.parse });
-                    if under == crate::model::NETWORK {
-                        // Computers turn up over half a minute.
-                        tx.send(Msg::Nav { under: under.clone(), items: out.clone(), more: true });
+            let _ = Pidl::parse(src).and_then(|p| {
+                shell::each_virtual(&p, &[], &mut |n, _, v| {
+                    let zip = v.parse.to_lowercase().ends_with(".zip");
+                    if v.folder && !zip && (under != "pins" || v.is_fs) {
+                        out.push(NavItem { label: String::from_utf16_lossy(n), path: v.parse });
+                        if under == crate::model::NETWORK {
+                            // Computers turn up over half a minute.
+                            tx.send(Msg::Nav { under: under.clone(), items: out.clone(), more: true });
+                        }
                     }
-                }
-                true
-            }));
+                    true
+                })
+            });
             out
         } else {
-            let Ok(l) = engine::list_dir(&under, &AtomicBool::new(false), |_| true) else { return tx.send(Msg::Nav { under, items: vec![], more: false }) };
-            let mut idx: Vec<u32> = (0..l.len() as u32).filter(|&i| {
-                let a = l.entries[i as usize].attrs;
-                a & engine::ATTR_DIR != 0 && (a & engine::ATTR_HIDDEN == 0 || hidden.0 && (a & engine::ATTR_SYSTEM == 0 || hidden.1))
-            }).collect();
+            let Ok(l) = engine::list_dir(&under, &AtomicBool::new(false), |_| true) else {
+                return tx.send(Msg::Nav { under, items: vec![], more: false });
+            };
+            let mut idx: Vec<u32> = (0..l.len() as u32)
+                .filter(|&i| {
+                    let a = l.entries[i as usize].attrs;
+                    a & engine::ATTR_DIR != 0
+                        && (a & engine::ATTR_HIDDEN == 0 || hidden.0 && (a & engine::ATTR_SYSTEM == 0 || hidden.1))
+                })
+                .collect();
             engine::sort(&l, &mut idx, engine::SortBy::Name, false, &|_| 0, false);
-            idx.iter().map(|&i| NavItem { label: l.name(i as usize), path: shell::join(&under, &l.name(i as usize)) }).collect()
+            idx.iter()
+                .map(|&i| NavItem { label: l.name(i as usize), path: shell::join(&under, &l.name(i as usize)) })
+                .collect()
         };
         tx.send(Msg::Nav { under, items, more: false });
     });
@@ -612,19 +752,24 @@ pub fn props(tx: Tx, tab: u64, dir: String, names: Vec<(String, bool)>, cols: Ve
         let next = std::sync::atomic::AtomicUsize::new(0);
         const STEP: usize = 16;
         let n = std::thread::available_parallelism().map_or(2, |c| c.get()).min(4);
-        std::thread::scope(|s| for _ in 0..n {
-            s.spawn(|| {
-                shell::com_init();
-                loop {
-                    let a = next.fetch_add(STEP, Relaxed);
-                    if a >= names.len() || cancel.load(Relaxed) {
-                        return;
+        std::thread::scope(|s| {
+            for _ in 0..n {
+                s.spawn(|| {
+                    shell::com_init();
+                    loop {
+                        let a = next.fetch_add(STEP, Relaxed);
+                        if a >= names.len() || cancel.load(Relaxed) {
+                            return;
+                        }
+                        let at = |n: &str| if dir.starts_with("::") { n.to_string() } else { shell::join(&dir, n) };
+                        let items = names[a..(a + STEP).min(names.len())]
+                            .iter()
+                            .map(|(n, fast)| (n.clone(), crate::columns::of_file(&at(n), &cols, *fast)))
+                            .collect();
+                        tx.send(Msg::Props { tab, dir: dir.clone(), items, last: false });
                     }
-                    let at = |n: &str| if dir.starts_with("::") { n.to_string() } else { shell::join(&dir, n) };
-                    let items = names[a..(a + STEP).min(names.len())].iter().map(|(n, fast)| (n.clone(), crate::columns::of_file(&at(n), &cols, *fast))).collect();
-                    tx.send(Msg::Props { tab, dir: dir.clone(), items, last: false });
-                }
-            });
+                });
+            }
         });
         tx.send(Msg::Props { tab, dir: dir.clone(), items: vec![], last: true });
     });
@@ -632,10 +777,24 @@ pub fn props(tx: Tx, tab: u64, dir: String, names: Vec<(String, bool)>, cols: Ve
 
 pub enum Job {
     /// `cloud`: when nothing is at hand, SwiftDrive may have a picture.
-    Image { key: String, path: String, size: i32, thumb: bool, cached_only: bool, cloud: bool },
-    FolderState { dir: String, name: String },
+    Image {
+        key: String,
+        path: String,
+        size: i32,
+        thumb: bool,
+        cached_only: bool,
+        cloud: bool,
+    },
+    FolderState {
+        dir: String,
+        name: String,
+    },
     /// A picture of an online-only file, from SwiftDrive.
-    Online { key: String, path: String, size: i32 },
+    Online {
+        key: String,
+        path: String,
+        size: i32,
+    },
 }
 
 /// Icon, thumbnail and folder-status workers. Newest request first, so what is
@@ -686,13 +845,18 @@ impl Pool {
                     };
                     match job {
                         Job::Online { key, path, size } => {
-                            let image = crate::drive::thumbnail(&path).ok().and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok()).map(|x| x.0);
+                            let image = crate::drive::thumbnail(&path)
+                                .ok()
+                                .and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok())
+                                .map(|x| x.0);
                             tx.send(Msg::Image { key, image });
                         }
                         Job::Image { key, path, size, thumb, cached_only, cloud } => {
                             // A wallpaper of Wallpaper Engine has a picture of its own.
                             if let Some(d) = path.strip_prefix('*') {
-                                let image = crate::wallengine::preview(d).and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok()).map(|x| x.0);
+                                let image = crate::wallengine::preview(d)
+                                    .and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok())
+                                    .map(|x| x.0);
                                 tx.send(Msg::Image { key, image });
                                 if let Some(l) = lane {
                                     q.0.lock().unwrap().busy[l] = false;
@@ -703,7 +867,10 @@ impl Pool {
                             let image = match path.strip_prefix('?') {
                                 Some(ext) => shell::pretend(ext),
                                 None => shell::Pidl::parse(&path),
-                            }.and_then(|p| p.item()).ok().and_then(|i| shell::image(&i, size, thumb, cached_only));
+                            }
+                            .and_then(|p| p.item())
+                            .ok()
+                            .and_then(|i| shell::image(&i, size, thumb, cached_only));
                             if image.is_none() && cloud {
                                 let mut g = q.0.lock().unwrap();
                                 // At the back: what is on this PC goes first.

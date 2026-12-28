@@ -36,10 +36,12 @@ pub fn open(path: &str) -> std::result::Result<(Pages, Book), Option<String>> {
         let s = unsafe { SHCreateMemStream(Some(&b)) }.ok_or_else(Error::from_thread)?;
         let s: IRandomAccessStream = unsafe { CreateRandomAccessStreamOverStream(&s, BSOS_DEFAULT) }?;
         let doc = PdfDocument::LoadFromStreamAsync(&s)?.join()?;
-        let sizes = (0..doc.PageCount()?).map(|i| {
-            let z = doc.GetPage(i)?.Size()?;
-            Ok((z.Width.max(1.0), z.Height.max(1.0)))
-        }).collect::<Result<_>>()?;
+        let sizes = (0..doc.PageCount()?)
+            .map(|i| {
+                let z = doc.GetPage(i)?.Size()?;
+                Ok((z.Width.max(1.0), z.Height.max(1.0)))
+            })
+            .collect::<Result<_>>()?;
         Ok((doc, sizes))
     };
     match run() {
@@ -80,7 +82,8 @@ impl Book {
             p.RenderWithOptionsToStreamAsync(&r, &o)?.join()?;
             s.Seek(0, STREAM_SEEK_SET, None)?;
             let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let d = f.CreateDecoderFromStream(&s.cast::<IStream>()?, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+            let d =
+                f.CreateDecoderFromStream(&s.cast::<IStream>()?, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
             Ok(decoded(&f, &d, (u32::MAX, u32::MAX))?.0)
         }
     }
@@ -91,9 +94,16 @@ pub fn sample(pages: usize) -> Vec<u8> {
     let mut b = b"%PDF-1.4\n".to_vec();
     let mut at = vec![];
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 3 + i * 2)).collect();
-    let mut objs = vec!["<</Type/Catalog/Pages 2 0 R>>".to_string(), format!("<</Type/Pages/Count {pages}/Kids[{}]>>", kids.join(" "))];
+    let mut objs = vec![
+        "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+        format!("<</Type/Pages/Count {pages}/Kids[{}]>>", kids.join(" ")),
+    ];
     for i in 0..pages {
-        objs.push(format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 {}]/Contents {} 0 R>>", 100 + i * 100, 4 + i * 2));
+        objs.push(format!(
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 {}]/Contents {} 0 R>>",
+            100 + i * 100,
+            4 + i * 2
+        ));
         let c = "1 0 0 rg 0 0 100 50 re f";
         objs.push(format!("<</Length {}>>stream\n{c}\nendstream", c.len()));
     }

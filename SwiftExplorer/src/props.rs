@@ -41,12 +41,27 @@ const ACCOUNT: usize = 6;
 const VALUE: usize = 7;
 
 /// Label, attribute bit, ticked when the bit is clear.
-const CHECKS: [(&str, u32, bool); 5] = [("Read-only", READONLY, false), ("Hidden", HIDDEN, false), ("Ready for archiving", 0x20, false), ("Compressed to save space", COMPRESSED, false), ("Searchable by content", NOT_INDEXED, true)];
-const COMPAT: [(&str, &str); 5] = [
-    ("Run this program as an administrator", "RUNASADMIN"), ("Let the program do its own display scaling", "HIGHDPIAWARE"), ("Disable full-screen optimisations", "DISABLEDXMAXIMIZEDWINDOWEDMODE"),
-    ("Reduced colour mode (256 colours)", "256COLOR"), ("Run in 640 × 480 screen resolution", "640X480"),
+const CHECKS: [(&str, u32, bool); 5] = [
+    ("Read-only", READONLY, false),
+    ("Hidden", HIDDEN, false),
+    ("Ready for archiving", 0x20, false),
+    ("Compressed to save space", COMPRESSED, false),
+    ("Searchable by content", NOT_INDEXED, true),
 ];
-const MODES: [(&str, &str); 5] = [("Off", ""), ("Windows 8", "WIN8RTM"), ("Windows 7", "WIN7RTM"), ("Windows Vista (Service Pack 2)", "VISTASP2"), ("Windows XP (Service Pack 3)", "WINXPSP3")];
+const COMPAT: [(&str, &str); 5] = [
+    ("Run this program as an administrator", "RUNASADMIN"),
+    ("Let the program do its own display scaling", "HIGHDPIAWARE"),
+    ("Disable full-screen optimisations", "DISABLEDXMAXIMIZEDWINDOWEDMODE"),
+    ("Reduced colour mode (256 colours)", "256COLOR"),
+    ("Run in 640 × 480 screen resolution", "640X480"),
+];
+const MODES: [(&str, &str); 5] = [
+    ("Off", ""),
+    ("Windows 8", "WIN8RTM"),
+    ("Windows 7", "WIN7RTM"),
+    ("Windows Vista (Service Pack 2)", "VISTASP2"),
+    ("Windows XP (Service Pack 3)", "WINXPSP3"),
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
@@ -113,7 +128,11 @@ enum Got {
     /// What was found, whether more is on its way, and why something is missing.
     Versions(Vec<Version>, bool, Option<String>),
     Restored(Option<String>),
-    Applied { errors: Vec<(bool, String)>, paths: Vec<String>, close: bool },
+    Applied {
+        errors: Vec<(bool, String)>,
+        paths: Vec<String>,
+        close: bool,
+    },
 }
 
 struct Props {
@@ -188,10 +207,23 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
     }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: shell::app_icon(false), hIconSm: shell::app_icon(true), lpszClassName: w!("SwiftProps"), ..Default::default() };
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(proc),
+            hInstance: inst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: shell::app_icon(false),
+            hIconSm: shell::app_icon(true),
+            lpszClassName: w!("SwiftProps"),
+            ..Default::default()
+        };
         RegisterClassExW(&wc);
         let name = leaf(&paths[0]);
-        let title = if paths.len() == 1 { format!("{name} properties") } else { format!("{name} and {} more: properties", paths.len() - 1) };
+        let title = if paths.len() == 1 {
+            format!("{name} properties")
+        } else {
+            format!("{name} and {} more: properties", paths.len() - 1)
+        };
         let style = WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
         let dpi = owner.map_or_else(|| GetDpiForSystem(), |o| GetDpiForWindow(o));
         let s = dpi as f32 / 96.0;
@@ -203,13 +235,29 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
             let mut b = RECT::default();
             let _ = GetWindowRect(o, &mut b);
             let step = OPEN.with(|o| o.borrow().len() as i32 % 8) * 28;
-            at = POINT { x: b.left + (b.right - b.left - cw) / 2 + step, y: b.top + (b.bottom - b.top - ch) / 2 + step };
+            at =
+                POINT { x: b.left + (b.right - b.left - cw) / 2 + step, y: b.top + (b.bottom - b.top - ch) / 2 + step };
         }
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST), &mut mi);
         let a = mi.rcWork;
         let (x, y) = (at.x.clamp(a.left, (a.right - cw).max(a.left)), at.y.clamp(a.top, (a.bottom - ch).max(a.top)));
-        let Ok(hwnd) = CreateWindowExW(WS_EX_DLGMODALFRAME, w!("SwiftProps"), PCWSTR(wide(&title).as_ptr()), style, x, y, cw, ch, owner, None, Some(inst.into()), None) else { return };
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            w!("SwiftProps"),
+            PCWSTR(wide(&title).as_ptr()),
+            style,
+            x,
+            y,
+            cw,
+            ch,
+            owner,
+            None,
+            Some(inst.into()),
+            None,
+        ) else {
+            return;
+        };
         let d = windows_core::BOOL(theme.dark as i32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d as *const _ as _, 4);
         let c = theme.field;
@@ -253,10 +301,68 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
         let mut g = like;
         g.scale = s;
         let mut p = Props {
-            hwnd, g, theme, s, paths, pages, cur: 0, hits: vec![], hover: None, scroll: 0.0, icon: None, bmp: None, basic: None, count: Default::default(), counted: false, details: None, security: None, signed: None, shares: None, versions: None, version: 0,
-            attrs: HashMap::new(), deep: false, unblock: false, values: HashMap::new(), editing: None, who: 0, changed_who: vec![], link: None, show: 1, compat: vec![], old_compat: vec![], edits: [HWND::default(); 8], shown: [false; 8],
-            font: CreateFontW(-(12.5 * s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text")),
-            note: String::new(), binned, origin, denied: false, busy: false, tx, rx, cancel: Arc::new(AtomicBool::new(false)), todo: vec![], start, log, painted: false,
+            hwnd,
+            g,
+            theme,
+            s,
+            paths,
+            pages,
+            cur: 0,
+            hits: vec![],
+            hover: None,
+            scroll: 0.0,
+            icon: None,
+            bmp: None,
+            basic: None,
+            count: Default::default(),
+            counted: false,
+            details: None,
+            security: None,
+            signed: None,
+            shares: None,
+            versions: None,
+            version: 0,
+            attrs: HashMap::new(),
+            deep: false,
+            unblock: false,
+            values: HashMap::new(),
+            editing: None,
+            who: 0,
+            changed_who: vec![],
+            link: None,
+            show: 1,
+            compat: vec![],
+            old_compat: vec![],
+            edits: [HWND::default(); 8],
+            shown: [false; 8],
+            font: CreateFontW(
+                -(12.5 * s).round() as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI Variable Text"),
+            ),
+            note: String::new(),
+            binned,
+            origin,
+            denied: false,
+            busy: false,
+            tx,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            todo: vec![],
+            start,
+            log,
+            painted: false,
         };
         p.make_edits();
         // One lookup is far quicker than showing an empty window first.
@@ -295,7 +401,10 @@ fn leaf(p: &str) -> String {
         return leaf(&o);
     }
     if p.starts_with("::") {
-        return Pidl::parse(p).ok().and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY)).unwrap_or_else(|| p.into());
+        return Pidl::parse(p)
+            .ok()
+            .and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY))
+            .unwrap_or_else(|| p.into());
     }
     p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p).to_string()
 }
@@ -364,24 +473,32 @@ impl Props {
             let v = self.paths.clone();
             self.job(move |say| {
                 if v[0].starts_with("::") {
-                    return say(Got::Basic(Box::new(Ok((Basic { type_name: "System folder".into(), ..Default::default() }, 0)))));
+                    return say(Got::Basic(Box::new(Ok((
+                        Basic { type_name: "System folder".into(), ..Default::default() },
+                        0,
+                    )))));
                 }
                 let mut err = String::new();
-                let all: Vec<Basic> = v.iter().filter_map(|p| info::basic(p).map_err(|e| err = e.message().trim().into()).ok()).collect();
+                let all: Vec<Basic> =
+                    v.iter().filter_map(|p| info::basic(p).map_err(|e| err = e.message().trim().into()).ok()).collect();
                 let m = if all.len() == 1 { all.into_iter().next().map(|b| (b, 0)) } else { merge(all) };
                 say(Got::Basic(Box::new(m.ok_or(err))));
             });
         }
         let q = p.clone();
-        self.job(move |say| say(Got::Icon(shell::item_from_path(&q).ok().and_then(|i| shell::image(&i, px, false, false)))));
+        self.job(move |say| {
+            say(Got::Icon(shell::item_from_path(&q).ok().and_then(|i| shell::image(&i, px, false, false))))
+        });
         if has(Page::Security) {
             let q = p.clone();
             self.job(move |say| say(Got::Security(info::security(&q).map_err(|e| e.message().trim().into()))));
         }
         if has(Page::Shortcut) {
             let q = p.clone();
-            self.job(move |say| if let Ok(l) = info::link(&q) {
-                say(Got::Link(l));
+            self.job(move |say| {
+                if let Ok(l) = info::link(&q) {
+                    say(Got::Link(l));
+                }
             });
         }
         if has(Page::Compat) {
@@ -397,7 +514,12 @@ impl Props {
         }
         let l = p.to_lowercase();
         let online = matches!(&self.basic, Some(Ok((b, _))) if b.attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0);
-        if one && !online && [".exe", ".dll", ".sys", ".msi", ".cat", ".cab", ".ocx", ".ps1", ".msix", ".appx"].iter().any(|e| l.ends_with(e)) {
+        if one
+            && !online
+            && [".exe", ".dll", ".sys", ".msi", ".cat", ".cab", ".ocx", ".ps1", ".msix", ".appx"]
+                .iter()
+                .any(|e| l.ends_with(e))
+        {
             self.job(move |say| say(Got::Signed(info::signer(&p))));
         }
     }
@@ -432,7 +554,10 @@ impl Props {
                         self.counted = true;
                     }
                     if !many {
-                        self.set_text(NAME, &b.drive.as_ref().map_or_else(|| leaf(&self.paths[0]), |d| d.label.clone()));
+                        self.set_text(
+                            NAME,
+                            &b.drive.as_ref().map_or_else(|| leaf(&self.paths[0]), |d| d.label.clone()),
+                        );
                     }
                 }
                 self.basic = Some(*b);
@@ -441,10 +566,14 @@ impl Props {
             Got::Count(c, done) => (self.count, self.counted) = (c, done),
             Got::Details(d) => {
                 // The rows can differ from before, so changes follow their property.
-                let old = std::mem::replace(&mut self.details, Some(d));
+                let old = self.details.replace(d);
                 if let (Some(Ok(old)), Some(Ok(new))) = (&old, &self.details) {
-                    let at = |i: usize| old.get(i).and_then(|o| new.iter().position(|n| n.key.is_some() && n.key == o.key && n.editable));
-                    self.values = std::mem::take(&mut self.values).into_iter().filter_map(|(i, v)| Some((at(i)?, v))).collect();
+                    let at = |i: usize| {
+                        old.get(i)
+                            .and_then(|o| new.iter().position(|n| n.key.is_some() && n.key == o.key && n.editable))
+                    };
+                    self.values =
+                        std::mem::take(&mut self.values).into_iter().filter_map(|(i, v)| Some((at(i)?, v))).collect();
                     self.editing = self.editing.and_then(at);
                 } else {
                     (self.editing, self.values) = (None, HashMap::new());
@@ -498,7 +627,12 @@ impl Props {
                 self.load();
             }
         }
-        if self.log && self.basic.is_some() && self.counted && self.painted && (self.details.is_some() || !self.pages.contains(&Page::Details)) {
+        if self.log
+            && self.basic.is_some()
+            && self.counted
+            && self.painted
+            && (self.details.is_some() || !self.pages.contains(&Page::Details))
+        {
             println!("properties complete {:.1} ms", self.start.elapsed().as_secs_f64() * 1000.0);
             self.log = false;
         }
@@ -510,10 +644,28 @@ impl Props {
         unsafe {
             let inst = GetModuleHandleW(None).unwrap_or_default();
             for id in NAME..=VALUE {
-                let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(self.hwnd), Some(HMENU(id as _)), Some(inst.into()), None).unwrap_or_default();
+                let h = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("EDIT"),
+                    w!(""),
+                    WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                    0,
+                    0,
+                    10,
+                    10,
+                    Some(self.hwnd),
+                    Some(HMENU(id as _)),
+                    Some(inst.into()),
+                    None,
+                )
+                .unwrap_or_default();
                 let _ = SetWindowSubclass(h, Some(edit_proc), id, self.hwnd.0 as usize);
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(0)));
-                let _ = SetWindowTheme(h, if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
+                let _ = SetWindowTheme(
+                    h,
+                    if self.theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") },
+                    PCWSTR::null(),
+                );
                 self.edits[id] = h;
             }
         }
@@ -541,7 +693,8 @@ impl Props {
             let mut p = POINT { x: c.left, y: c.top };
             let _ = ScreenToClient(self.hwnd, &mut p);
             if (p.x, p.y, c.right - c.left, c.bottom - c.top) != (k(i.x), k(i.y), k(i.w), k(i.h)) {
-                let _ = SetWindowPos(self.edits[id], None, k(i.x), k(i.y), k(i.w), k(i.h), SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ =
+                    SetWindowPos(self.edits[id], None, k(i.x), k(i.y), k(i.w), k(i.h), SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if !IsWindowVisible(self.edits[id]).as_bool() {
                 let _ = ShowWindow(self.edits[id], SW_SHOWNA);
@@ -567,7 +720,18 @@ impl Props {
             self.g.frame(q, 4.0, t.line, 1.0);
         }
         let bright = (t.accent >> 16 & 255) * 3 + (t.accent >> 8 & 255) * 6 + (t.accent & 255) > 1500;
-        self.g.text(label, q, F::Center, if !on { t.sub & 0x80ffffff } else if main { if bright { 0xff000000 } else { 0xffffffff } } else { t.text });
+        self.g.text(
+            label,
+            q,
+            F::Center,
+            if !on {
+                t.sub & 0x80ffffff
+            } else if main {
+                if bright { 0xff000000 } else { 0xffffffff }
+            } else {
+                t.text
+            },
+        );
         if on {
             self.hits.push((q, h));
         }
@@ -631,7 +795,8 @@ impl Props {
             self.g.end();
             if crate::access::on() {
                 use crate::access::{Role, from_text, publish};
-                let hits: Vec<(R, bool)> = self.hits.iter().filter(|h| !matches!(h.1, H::Text(_))).map(|h| (h.0, false)).collect();
+                let hits: Vec<(R, bool)> =
+                    self.hits.iter().filter(|h| !matches!(h.1, H::Text(_))).map(|h| (h.0, false)).collect();
                 let v = from_text(&self.g.said.borrow(), &hits, Role::Button);
                 publish(self.hwnd, &format!("{} properties", leaf(&self.paths[0])), self.s, v);
             }
@@ -662,8 +827,25 @@ impl Props {
         let t = self.theme;
         let mut x = 14.0;
         for i in 0..self.pages.len() {
-            let l = match self.pages[i] { Page::General => "General", Page::Shortcut => "Shortcut", Page::Compat => "Compatibility", Page::Security => "Security", Page::Details => "Details", Page::Sharing => "Sharing", Page::Tools => "Tools", Page::Custom => "Customise", Page::Versions => "Versions" };
-            let w = self.g.measure(l, F::Left) + if self.pages.len() > 5 { 12.0 } else if self.pages.len() > 4 { 16.0 } else { 22.0 };
+            let l = match self.pages[i] {
+                Page::General => "General",
+                Page::Shortcut => "Shortcut",
+                Page::Compat => "Compatibility",
+                Page::Security => "Security",
+                Page::Details => "Details",
+                Page::Sharing => "Sharing",
+                Page::Tools => "Tools",
+                Page::Custom => "Customise",
+                Page::Versions => "Versions",
+            };
+            let w = self.g.measure(l, F::Left)
+                + if self.pages.len() > 5 {
+                    12.0
+                } else if self.pages.len() > 4 {
+                    16.0
+                } else {
+                    22.0
+                };
             let q = r(x, 8.0, w, 30.0);
             if i != self.cur && self.hot(&H::Page(i)) {
                 self.g.round(q, 4.0, t.hover);
@@ -718,7 +900,13 @@ impl Props {
         let many = self.paths.len() > 1;
         let system = self.paths[0].starts_with("::");
         if many || system || self.binned {
-            let s = if system || !many { leaf(&self.paths[0]) } else if self.counted { inside(self.count.files, self.count.folders) } else { format!("{} items", num(self.paths.len() as u64)) };
+            let s = if system || !many {
+                leaf(&self.paths[0])
+            } else if self.counted {
+                inside(self.count.files, self.count.folders)
+            } else {
+                format!("{} items", num(self.paths.len() as u64))
+            };
             self.g.text(&s, r(134.0, y + 8.0, W - 150.0, 24.0), F::Bold, self.theme.text);
         } else {
             self.edit(NAME, r(134.0, y + 5.0, W - 154.0, 30.0));
@@ -737,8 +925,17 @@ impl Props {
             let q = r(20.0, y + 14.0, W - 40.0, 14.0);
             let part = used as f32 / d.total.max(1) as f32;
             self.g.round(q, 7.0, self.theme.line);
-            self.g.round(r(q.x, q.y, (q.w * part).max(14.0), q.h), 7.0, if part > 0.9 { 0xffd13438 } else { self.theme.accent });
-            self.g.text(&format!("{:.0}% used", part * 100.0), r(q.x, q.bottom() + 4.0, q.w, 22.0), F::SmallCenter, self.theme.sub);
+            self.g.round(
+                r(q.x, q.y, (q.w * part).max(14.0), q.h),
+                7.0,
+                if part > 0.9 { 0xffd13438 } else { self.theme.accent },
+            );
+            self.g.text(
+                &format!("{:.0}% used", part * 100.0),
+                r(q.x, q.bottom() + 4.0, q.w, 22.0),
+                F::SmallCenter,
+                self.theme.sub,
+            );
             return;
         }
         if system {
@@ -819,7 +1016,11 @@ impl Props {
             y += 40.0;
         }
         self.g.text("Window", r(20.0, y, 110.0, 30.0), F::Left, self.theme.sub);
-        let l = match self.show { 3 => "Maximised", 7 | 2 => "Minimised", _ => "Normal window" };
+        let l = match self.show {
+            3 => "Maximised",
+            7 | 2 => "Minimised",
+            _ => "Normal window",
+        };
         self.button(r(134.0, y, 170.0, 30.0), l, H::Show, true, false);
         y += 46.0;
         self.button(r(134.0, y, 170.0, 30.0), "Open file location", H::OpenTarget, true, false);
@@ -847,7 +1048,14 @@ impl Props {
         let (text, sub) = (self.theme.text, self.theme.sub);
         let v = match &self.versions {
             None => return self.g.text("Looking for earlier versions…", r(20.0, TOP + 8.0, 300.0, 24.0), F::Left, sub),
-            Some(v) if v.is_empty() => return self.g.text("There are no earlier versions. They come from File History, restore points and OneDrive.", r(20.0, TOP + 8.0, W - 40.0, 48.0), F::Wrap, sub),
+            Some(v) if v.is_empty() => {
+                return self.g.text(
+                    "There are no earlier versions. They come from File History, restore points and OneDrive.",
+                    r(20.0, TOP + 8.0, W - 40.0, 48.0),
+                    F::Wrap,
+                    sub,
+                );
+            }
             Some(v) => v.clone(),
         };
         self.g.text("Date modified", r(28.0, TOP + 6.0, 150.0, 22.0), F::SmallLeft, sub);
@@ -883,13 +1091,28 @@ impl Props {
         self.button(r(122.0, y, 130.0, 30.0), "Save a copy", H::With(2), on, false);
         self.button(r(260.0, y, 100.0, 30.0), "Restore", H::With(1), on && !dir, false);
         // The result of the last action goes in the same place.
-        self.g.text(if !self.note.is_empty() { "" } else if dir { "A folder can be opened, or saved beside the present one." } else if cloud { "Restoring keeps the present file as a version in OneDrive." } else { "Restoring puts the present file in the Recycle Bin." }, r(14.0, y + 34.0, W - 28.0, 22.0), F::SmallLeft, sub);
+        self.g.text(
+            if !self.note.is_empty() {
+                ""
+            } else if dir {
+                "A folder can be opened, or saved beside the present one."
+            } else if cloud {
+                "Restoring keeps the present file as a version in OneDrive."
+            } else {
+                "Restoring puts the present file in the Recycle Bin."
+            },
+            r(14.0, y + 34.0, W - 28.0, 22.0),
+            F::SmallLeft,
+            sub,
+        );
     }
     fn with_version(&mut self, what: u8) {
         let Some(v) = self.versions.as_ref().and_then(|v| v.get(self.version)).cloned() else { return };
         if what == 0 {
-            return self.job(move |say| if let Err(e) = crate::versions::open(&v) {
-                say(Got::Restored(Some(e.message().trim().into())));
+            return self.job(move |say| {
+                if let Err(e) = crate::versions::open(&v) {
+                    say(Got::Restored(Some(e.message().trim().into())));
+                }
             });
         }
         self.busy = true;
@@ -898,14 +1121,20 @@ impl Props {
         self.job(move |say| {
             // The service keeps the present one as a version too, so nothing is lost.
             if let (Some(id), 1) = (&v.cloud, what) {
-                return say(Got::Restored(Some(crate::drive::put_back(&to, id).err().unwrap_or("OneDrive has put it back. The file here follows in a moment.".into()))));
+                return say(Got::Restored(Some(
+                    crate::drive::put_back(&to, id)
+                        .err()
+                        .unwrap_or("OneDrive has put it back. The file here follows in a moment.".into()),
+                )));
             }
             let from = match crate::versions::local(&v) {
                 Ok(p) => p,
                 Err(e) => return say(Got::Restored(Some(e.message().trim().into()))),
             };
             let d = crate::files::restore(Some(look), from, to, what == 2);
-            say(Got::Restored(d.error.filter(|e| e.code().0 as u32 != 0x800704C7).map(|e| e.message().trim().to_string())));
+            say(Got::Restored(
+                d.error.filter(|e| e.code().0 as u32 != 0x800704C7).map(|e| e.message().trim().to_string()),
+            ));
         });
     }
 
@@ -921,9 +1150,19 @@ impl Props {
     }
     fn tools(&mut self) {
         self.offers(&[
-            ("Error checking", "Looks for errors in the drive's file system. Needs an administrator.", "Check now", H::CheckDisk),
+            (
+                "Error checking",
+                "Looks for errors in the drive's file system. Needs an administrator.",
+                "Check now",
+                H::CheckDisk,
+            ),
             ("Optimise", "Keeps the drive running efficiently. Opens Windows' own tool.", "Optimise…", H::Optimise),
-            ("Free up space", "Finds temporary files that can go. Opens Windows' own tool.", "Disk Clean-up…", H::CleanUp),
+            (
+                "Free up space",
+                "Finds temporary files that can go. Opens Windows' own tool.",
+                "Disk Clean-up…",
+                H::CleanUp,
+            ),
         ]);
     }
     fn sharing(&mut self) {
@@ -931,7 +1170,9 @@ impl Props {
         let s = match &self.shares {
             None => "Reading…".into(),
             Some(v) if v.is_empty() => "This folder is not shared.".into(),
-            Some(v) => format!("Shared as {}", v.iter().map(|n| format!(r"\\{host}\{n}")).collect::<Vec<_>>().join(", ")),
+            Some(v) => {
+                format!("Shared as {}", v.iter().map(|n| format!(r"\\{host}\{n}")).collect::<Vec<_>>().join(", "))
+            }
         };
         let mut v = vec![("On the network", &s[..], "All shared folders…", H::SharedFolders)];
         if self.paths[0].len() > 3 {
@@ -940,7 +1181,15 @@ impl Props {
         self.offers(&v);
     }
     fn custom(&mut self) {
-        self.offers(&[("Folder icon", "Pick another icon for this folder. It changes as soon as you choose one.", "Change icon…", H::PickIcon), ("Usual icon", "Put the ordinary folder icon back.", "Restore icon", H::UsualIcon)]);
+        self.offers(&[
+            (
+                "Folder icon",
+                "Pick another icon for this folder. It changes as soon as you choose one.",
+                "Change icon…",
+                H::PickIcon,
+            ),
+            ("Usual icon", "Put the ordinary folder icon back.", "Restore icon", H::UsualIcon),
+        ]);
     }
     fn set_icon(&mut self, icon: Option<(String, i32)>) {
         match info::set_folder_icon(&self.paths[0], icon.as_ref().map(|x| (&x.0[..], x.1))) {
@@ -948,7 +1197,9 @@ impl Props {
                 self.note.clear();
                 self.bmp = None;
                 let (q, px) = (self.paths[0].clone(), (40.0 * self.s) as i32);
-                self.job(move |say| say(Got::Icon(shell::item_from_path(&q).ok().and_then(|i| shell::image(&i, px, false, false)))));
+                self.job(move |say| {
+                    say(Got::Icon(shell::item_from_path(&q).ok().and_then(|i| shell::image(&i, px, false, false))))
+                });
             }
             Err(e) => self.note = e.message().trim().into(),
         }
@@ -956,7 +1207,12 @@ impl Props {
 
     fn compat(&mut self) {
         let mut y = TOP + 12.0;
-        self.g.text("Settings for this program, for your account only.", r(20.0, y, W - 40.0, 24.0), F::Left, self.theme.sub);
+        self.g.text(
+            "Settings for this program, for your account only.",
+            r(20.0, y, W - 40.0, 24.0),
+            F::Left,
+            self.theme.sub,
+        );
         y += 36.0;
         self.g.text("Pretend to be", r(20.0, y, 110.0, 30.0), F::Left, self.theme.sub);
         let l = MODES.iter().find(|m| self.compat.iter().any(|c| c == m.1)).unwrap_or(&MODES[0]).0;
@@ -1026,7 +1282,16 @@ impl Props {
             self.g.text("Special permissions are set for this account.", r(24.0, y, W - 48.0, 22.0), F::SmallLeft, sub);
             y += 22.0;
         }
-        self.g.text(if s.protected { "Does not take permissions from the folder above." } else { "Greyed ticks come from the folder above." }, r(24.0, y, W - 48.0, 22.0), F::SmallLeft, sub);
+        self.g.text(
+            if s.protected {
+                "Does not take permissions from the folder above."
+            } else {
+                "Greyed ticks come from the folder above."
+            },
+            r(24.0, y, W - 48.0, 22.0),
+            F::SmallLeft,
+            sub,
+        );
     }
 
     fn details(&mut self) {
@@ -1084,7 +1349,13 @@ impl Props {
             return None; // names may begin with a space
         }
         let n = n.trim_matches(' ').trim_end_matches(['.', ' ']).to_string();
-        (self.paths.len() == 1 && self.paths[0].len() > 3 && !self.paths[0].starts_with("::") && matches!(self.basic, Some(Ok(_))) && !n.is_empty() && n != leaf(&self.paths[0])).then_some(n)
+        (self.paths.len() == 1
+            && self.paths[0].len() > 3
+            && !self.paths[0].starts_with("::")
+            && matches!(self.basic, Some(Ok(_)))
+            && !n.is_empty()
+            && n != leaf(&self.paths[0]))
+        .then_some(n)
     }
     fn new_label(&self) -> Option<String> {
         let Some(Ok((Basic { drive: Some(d), .. }, _))) = &self.basic else { return None };
@@ -1093,11 +1364,25 @@ impl Props {
     }
     fn new_link(&self) -> Option<(Link, Link)> {
         let old = self.link.clone()?;
-        let new = Link { target: self.get_text(TARGET), args: self.get_text(ARGS), start_in: self.get_text(START), comment: self.get_text(COMMENT), show: self.show };
+        let new = Link {
+            target: self.get_text(TARGET),
+            args: self.get_text(ARGS),
+            start_in: self.get_text(START),
+            comment: self.get_text(COMMENT),
+            show: self.show,
+        };
         (new != old).then_some((new, old))
     }
     fn dirty(&self) -> bool {
-        !self.attrs.is_empty() || self.unblock || !self.values.is_empty() || self.editing.is_some() || !self.changed_who.is_empty() || self.compat != self.old_compat || self.new_name().is_some() || self.new_label().is_some() || self.new_link().is_some()
+        !self.attrs.is_empty()
+            || self.unblock
+            || !self.values.is_empty()
+            || self.editing.is_some()
+            || !self.changed_who.is_empty()
+            || self.compat != self.old_compat
+            || self.new_name().is_some()
+            || self.new_label().is_some()
+            || self.new_link().is_some()
     }
 
     fn commit_value(&mut self) {
@@ -1105,7 +1390,11 @@ impl Props {
         let v = self.get_text(VALUE);
         if let Some(Ok(d)) = &self.details {
             let Some(old) = d.get(i) else { return };
-            if old.value == v { self.values.remove(&i) } else { self.values.insert(i, v) };
+            if old.value == v {
+                self.values.remove(&i)
+            } else {
+                self.values.insert(i, v)
+            };
         }
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
@@ -1137,11 +1426,34 @@ impl Props {
             _ => vec![],
         };
         let who = match &self.security {
-            Some(Ok(s)) => self.changed_who.iter().map(|sid| s.who.iter().find(|w| w.sid == *sid).cloned().unwrap_or(Who { sid: sid.clone(), name: String::new(), allow: 0, deny: 0, from_allow: 0, from_deny: 0 })).collect(),
+            Some(Ok(s)) => self
+                .changed_who
+                .iter()
+                .map(|sid| {
+                    s.who.iter().find(|w| w.sid == *sid).cloned().unwrap_or(Who {
+                        sid: sid.clone(),
+                        name: String::new(),
+                        allow: 0,
+                        deny: 0,
+                        from_allow: 0,
+                        from_deny: 0,
+                    })
+                })
+                .collect(),
             _ => vec![],
         };
         let c = Changes {
-            paths: self.paths.clone(), attrs, deep: self.deep, unblock: self.unblock, values, who, link: self.new_link(), compat: (self.compat != self.old_compat).then(|| self.compat.clone()), rename, label: self.new_label(), close,
+            paths: self.paths.clone(),
+            attrs,
+            deep: self.deep,
+            unblock: self.unblock,
+            values,
+            who,
+            link: self.new_link(),
+            compat: (self.compat != self.old_compat).then(|| self.compat.clone()),
+            rename,
+            label: self.new_label(),
+            close,
         };
         (self.busy, self.note) = (true, String::new());
         self.denied = false;
@@ -1183,13 +1495,19 @@ impl Props {
         }
         match h {
             H::Page(i) => self.turn_to(i),
-            H::Check(i) => if let Some(Ok((b, mixed))) = &self.basic {
-                let bit = CHECKS[i].1;
-                let had = b.attrs & bit != 0;
-                let now = self.attrs.get(&bit).copied().unwrap_or(had);
-                // Back to where it was means nothing to change.
-                if mixed & bit == 0 && !now == had { self.attrs.remove(&bit) } else { self.attrs.insert(bit, !now) };
-            },
+            H::Check(i) => {
+                if let Some(Ok((b, mixed))) = &self.basic {
+                    let bit = CHECKS[i].1;
+                    let had = b.attrs & bit != 0;
+                    let now = self.attrs.get(&bit).copied().unwrap_or(had);
+                    // Back to where it was means nothing to change.
+                    if mixed & bit == 0 && !now == had {
+                        self.attrs.remove(&bit)
+                    } else {
+                        self.attrs.insert(bit, !now)
+                    };
+                }
+            }
             H::Deep => self.deep = !self.deep,
             H::Unblock => self.unblock = !self.unblock,
             H::Ok => self.apply(true),
@@ -1207,52 +1525,61 @@ impl Props {
             H::Version(i) => self.version = i,
             H::With(k) => self.with_version(k),
             H::Who(i) => self.who = i,
-            H::Grid(right, deny) => if let Some(Ok(s)) = &mut self.security
-                && let Some(w) = s.who.get_mut(self.who)
-            {
-                let m = if deny { &mut w.deny } else { &mut w.allow };
-                *m = toggle(*m, right, *m & RIGHTS[right].1 != RIGHTS[right].1);
-                // Allowing and denying the same thing makes no sense.
-                let got = *m & RIGHTS[right].1;
-                if got == RIGHTS[right].1 {
-                    let o = if deny { &mut w.allow } else { &mut w.deny };
-                    if *o & got != 0 {
-                        *o = RIGHTS.iter().filter(|r| *o & r.1 == r.1 && r.1 & got & 0xffff == 0).fold(0, |a, r| a | r.1);
+            H::Grid(right, deny) => {
+                if let Some(Ok(s)) = &mut self.security
+                    && let Some(w) = s.who.get_mut(self.who)
+                {
+                    let m = if deny { &mut w.deny } else { &mut w.allow };
+                    *m = toggle(*m, right, *m & RIGHTS[right].1 != RIGHTS[right].1);
+                    // Allowing and denying the same thing makes no sense.
+                    let got = *m & RIGHTS[right].1;
+                    if got == RIGHTS[right].1 {
+                        let o = if deny { &mut w.allow } else { &mut w.deny };
+                        if *o & got != 0 {
+                            *o = RIGHTS
+                                .iter()
+                                .filter(|r| *o & r.1 == r.1 && r.1 & got & 0xffff == 0)
+                                .fold(0, |a, r| a | r.1);
+                        }
                     }
+                    let sid = w.sid.clone();
+                    self.touch(sid);
                 }
-                let sid = w.sid.clone();
-                self.touch(sid);
-            },
+            }
             H::AddWho => {
                 let n = self.get_text(ACCOUNT);
                 match info::find_account(n.trim()) {
-                    Ok(w) => if let Some(Ok(s)) = &mut self.security {
-                        self.note.clear();
-                        if let Some(i) = s.who.iter().position(|x| x.sid == w.sid) {
-                            self.who = i;
-                        } else {
-                            let sid = w.sid.clone();
-                            s.who.push(w);
-                            self.who = s.who.len() - 1;
-                            self.scroll = f32::MAX;
-                            self.touch(sid);
+                    Ok(w) => {
+                        if let Some(Ok(s)) = &mut self.security {
+                            self.note.clear();
+                            if let Some(i) = s.who.iter().position(|x| x.sid == w.sid) {
+                                self.who = i;
+                            } else {
+                                let sid = w.sid.clone();
+                                s.who.push(w);
+                                self.who = s.who.len() - 1;
+                                self.scroll = f32::MAX;
+                                self.touch(sid);
+                            }
+                            self.set_text(ACCOUNT, "");
                         }
-                        self.set_text(ACCOUNT, "");
-                    },
+                    }
                     Err(_) => self.note = format!("There is no account called \"{}\".", n.trim()),
                 }
             }
-            H::RemoveWho => if let Some(Ok(s)) = &mut self.security
-                && let Some(w) = s.who.get_mut(self.who)
-            {
-                (w.allow, w.deny) = (0, 0);
-                let sid = w.sid.clone();
-                if w.from_allow | w.from_deny == 0 {
-                    s.who.remove(self.who);
-                    self.who = 0;
+            H::RemoveWho => {
+                if let Some(Ok(s)) = &mut self.security
+                    && let Some(w) = s.who.get_mut(self.who)
+                {
+                    (w.allow, w.deny) = (0, 0);
+                    let sid = w.sid.clone();
+                    if w.from_allow | w.from_deny == 0 {
+                        s.who.remove(self.who);
+                        self.who = 0;
+                    }
+                    self.touch(sid);
                 }
-                self.touch(sid);
-            },
+            }
             H::Detail(i) => {
                 self.commit_value();
                 if let Some(Ok(d)) = &self.details {
@@ -1262,21 +1589,28 @@ impl Props {
                 }
             }
             H::Show => {
-                let v = [("Normal window", 1), ("Minimised", 7), ("Maximised", 3)].map(|(l, k)| Row::new(l, Kind::App(k)).check(self.show == k as i32));
+                let v = [("Normal window", 1), ("Minimised", 7), ("Maximised", 3)]
+                    .map(|(l, k)| Row::new(l, Kind::App(k)).check(self.show == k as i32));
                 self.todo.push(Todo::Menu(v.into(), self.below(&H::Show)));
             }
             H::Mode => {
                 let v = MODES.iter().enumerate().map(|(i, m)| Row::new(m.0, Kind::App(100 + i))).collect();
                 self.todo.push(Todo::Menu(v, self.below(&H::Mode)));
             }
-            H::OpenTarget => if let Some((d, _)) = shell::split(&self.get_text(TARGET))
-                && let Ok(e) = std::env::current_exe()
-            {
-                let _ = std::process::Command::new(e).arg(d).spawn();
-            },
+            H::OpenTarget => {
+                if let Some((d, _)) = shell::split(&self.get_text(TARGET))
+                    && let Ok(e) = std::env::current_exe()
+                {
+                    let _ = std::process::Command::new(e).arg(d).spawn();
+                }
+            }
             H::Compat(i) => {
                 let k = COMPAT[i].1;
-                if self.compat.iter().any(|c| c == k) { self.compat.retain(|c| c != k) } else { self.compat.push(k.into()) }
+                if self.compat.iter().any(|c| c == k) {
+                    self.compat.retain(|c| c != k)
+                } else {
+                    self.compat.push(k.into())
+                }
             }
             H::Text(_) => {}
         }
@@ -1351,7 +1685,7 @@ pub fn num(v: u64) -> String {
     let s = v.to_string();
     let mut o = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             o.push(',');
         }
         o.push(c);
@@ -1362,14 +1696,20 @@ pub fn num(v: u64) -> String {
 fn run(c: Changes) -> Got {
     let mut errors = vec![];
     let mut paths = c.paths.clone();
-    let mut check = |what: &str, r: windows_core::Result<()>| if let Err(e) = r {
-        let code = e.code();
-        let denied = code == ERROR_ACCESS_DENIED.to_hresult() || code == ERROR_PRIVILEGE_NOT_HELD.to_hresult() || code == ERROR_ELEVATION_REQUIRED.to_hresult();
-        errors.push((denied, format!("{what}: {}", e.message().trim())));
+    let mut check = |what: &str, r: windows_core::Result<()>| {
+        if let Err(e) = r {
+            let code = e.code();
+            let denied = code == ERROR_ACCESS_DENIED.to_hresult()
+                || code == ERROR_PRIVILEGE_NOT_HELD.to_hresult()
+                || code == ERROR_ELEVATION_REQUIRED.to_hresult();
+            errors.push((denied, format!("{what}: {}", e.message().trim())));
+        }
     };
-    let attrs = |check: &mut dyn FnMut(&str, windows_core::Result<()>)| if c.attrs != (0, 0) {
-        for p in &c.paths {
-            check("Attributes", info::set_attrs(p, c.attrs.0, c.attrs.1, c.deep));
+    let attrs = |check: &mut dyn FnMut(&str, windows_core::Result<()>)| {
+        if c.attrs != (0, 0) {
+            for p in &c.paths {
+                check("Attributes", info::set_attrs(p, c.attrs.0, c.attrs.1, c.deep));
+            }
         }
     };
     // A read-only file cannot be written to, so clear that first or set it last.
@@ -1426,15 +1766,18 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id:
                 return LRESULT(0);
             }
             WM_CHAR if matches!(k, 13 | 27 | 9) => return LRESULT(0),
-            WM_GETOBJECT => crate::access::name_box(h, match id {
-                NAME => "Name",
-                TARGET => "Target",
-                ARGS => "Arguments",
-                START => "Start in",
-                COMMENT => "Comment",
-                ACCOUNT => "User or group",
-                _ => "Value",
-            }),
+            WM_GETOBJECT => crate::access::name_box(
+                h,
+                match id {
+                    NAME => "Name",
+                    TARGET => "Target",
+                    ARGS => "Arguments",
+                    START => "Start in",
+                    COMMENT => "Comment",
+                    ACCOUNT => "User or group",
+                    _ => "Value",
+                },
+            ),
             _ => {}
         }
         DefSubclassProc(h, m, wp, lp)
@@ -1480,8 +1823,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             done
         };
         // Menus and closing pump messages, so they run without the borrow.
-        loop {
-            let Some(t) = s.p.try_borrow_mut().ok().and_then(|mut p| (!p.todo.is_empty()).then(|| p.todo.remove(0))) else { break };
+        while let Some(t) = s.p.try_borrow_mut().ok().and_then(|mut p| (!p.todo.is_empty()).then(|| p.todo.remove(0))) {
             match t {
                 Todo::Menu(v, _) if v.is_empty() => {
                     let _ = PostMessageW(Some(h), WM_GOT, WPARAM(0), LPARAM(0));
@@ -1513,7 +1855,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 }
                 Todo::Admin => {
                     // A trailing backslash would swallow the closing quote.
-                    let args = s.p.borrow().paths.iter().map(|p| format!(" \"{p}{}\"", if p.ends_with('\\') { "\\" } else { "" })).collect::<String>();
+                    let args =
+                        s.p.borrow()
+                            .paths
+                            .iter()
+                            .map(|p| format!(" \"{p}{}\"", if p.ends_with('\\') { "\\" } else { "" }))
+                            .collect::<String>();
                     if let Ok(e) = std::env::current_exe() {
                         shell::run(&e.to_string_lossy(), &format!("--props{args}"), "", "runas");
                     }
@@ -1542,7 +1889,11 @@ impl Props {
                     self.take(g);
                 }
                 // Reports the time when everything was already there.
-                if self.log && self.basic.is_some() && self.counted && (self.details.is_some() || !self.pages.contains(&Page::Details)) {
+                if self.log
+                    && self.basic.is_some()
+                    && self.counted
+                    && (self.details.is_some() || !self.pages.contains(&Page::Details))
+                {
                     println!("properties complete {:.1} ms", self.start.elapsed().as_secs_f64() * 1000.0);
                     self.log = false;
                 }
@@ -1570,13 +1921,15 @@ impl Props {
                     }
                 }
             }
-            WM_RBUTTONUP => if let Some(H::Text(v)) = self.at(x, y) {
-                let mut p = POINT { x: (x * self.s) as i32, y: (y * self.s) as i32 };
-                unsafe {
-                    let _ = ClientToScreen(self.hwnd, &mut p);
+            WM_RBUTTONUP => {
+                if let Some(H::Text(v)) = self.at(x, y) {
+                    let mut p = POINT { x: (x * self.s) as i32, y: (y * self.s) as i32 };
+                    unsafe {
+                        let _ = ClientToScreen(self.hwnd, &mut p);
+                    }
+                    self.todo.push(Todo::Menu(vec![Row::new("&Copy", Kind::Path(v)).glyph("\u{E8C8}")], p));
                 }
-                self.todo.push(Todo::Menu(vec![Row::new("&Copy", Kind::Path(v)).glyph("\u{E8C8}")], p));
-            },
+            }
             WM_MOUSEWHEEL => self.scroll = (self.scroll - (wp.0 >> 16) as i16 as f32 / 120.0 * 78.0).max(0.0),
             WM_KEYDOWN | WM_EDIT_KEY => self.key(VIRTUAL_KEY(wp.0 as u16)),
             WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {}
@@ -1593,11 +1946,34 @@ impl Props {
                 let q = unsafe { *(lp.0 as *const RECT) };
                 unsafe {
                     let _ = DeleteObject(self.font.into());
-                    self.font = CreateFontW(-(12.5 * self.s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text"));
+                    self.font = CreateFontW(
+                        -(12.5 * self.s).round() as i32,
+                        0,
+                        0,
+                        0,
+                        400,
+                        0,
+                        0,
+                        0,
+                        DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS,
+                        CLEARTYPE_QUALITY,
+                        0,
+                        w!("Segoe UI Variable Text"),
+                    );
                     for id in NAME..=VALUE {
                         SendMessageW(self.edits[id], WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
                     }
-                    let _ = SetWindowPos(self.hwnd, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        q.left,
+                        q.top,
+                        q.right - q.left,
+                        q.bottom - q.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                 }
             }
             _ => return false,

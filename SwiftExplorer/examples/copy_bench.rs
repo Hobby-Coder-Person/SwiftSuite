@@ -18,7 +18,16 @@ fn main() {
         }
     }
     let mut x = 1u32;
-    std::fs::write(format!("{src}\\large"), (0..200 << 20).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 }).collect::<Vec<u8>>()).unwrap();
+    std::fs::write(
+        format!("{src}\\large"),
+        (0..200 << 20)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                (x >> 24) as u8
+            })
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
     std::fs::create_dir_all(two).unwrap();
     let time = |f: &dyn Fn() -> OpDone| {
         let t = Instant::now();
@@ -27,7 +36,12 @@ fn main() {
         t.elapsed().as_secs_f64() * 1000.0
     };
     let item = |p: &str| vec![Pidl::parse(p).unwrap()];
-    for (what, name, to) in [("600 small files, same drive", "small", one), ("600 small files, other drive", "small", two), ("one 200 MB file, same drive", "large", one), ("one 200 MB file, other drive", "large", two)] {
+    for (what, name, to) in [
+        ("600 small files, same drive", "small", one),
+        ("600 small files, other drive", "small", two),
+        ("one 200 MB file, same drive", "large", one),
+        ("one 200 MB file, other drive", "large", two),
+    ] {
         let (mut ours, mut shells, mut del, mut sdel) = (vec![], vec![], vec![], vec![]);
         // Take turns, so that caches help both alike.
         for i in 0..4 {
@@ -35,12 +49,17 @@ fn main() {
                 let dst = format!("{to}\\out{i}{us}");
                 std::fs::create_dir_all(&dst).unwrap();
                 let op = || Op::Copy { items: item(&format!("{src}\\{name}")), to: dst.clone() };
-                if us { &mut ours } else { &mut shells }.push(time(&|| if us { files::perform(None, op()) } else { shell::perform(None, op()) }));
+                if us { &mut ours } else { &mut shells }
+                    .push(time(&|| if us { files::perform(None, op()) } else { shell::perform(None, op()) }));
                 let op = || Op::Delete { items: item(&dst), permanent: true };
-                if us { &mut del } else { &mut sdel }.push(time(&|| if us { files::perform(None, op()) } else { shell::perform(None, op()) }));
+                if us { &mut del } else { &mut sdel }
+                    .push(time(&|| if us { files::perform(None, op()) } else { shell::perform(None, op()) }));
             }
         }
-        let m = |v: &mut Vec<f64>| { v.sort_by(f64::total_cmp); format!("{:7.0} ms ({:.0}-{:.0})", (v[1] + v[2]) / 2.0, v[0], v[3]) };
+        let m = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            format!("{:7.0} ms ({:.0}-{:.0})", (v[1] + v[2]) / 2.0, v[0], v[3])
+        };
         println!("{what}\n  copy    ours {}   shell {}", m(&mut ours), m(&mut shells));
         println!("  delete  ours {}   shell {}", m(&mut del), m(&mut sdel));
     }

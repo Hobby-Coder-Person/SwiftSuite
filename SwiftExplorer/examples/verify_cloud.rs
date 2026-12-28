@@ -28,13 +28,35 @@ fn main() {
             if e.is_dir() && dirs.len() < 60 {
                 dirs.insert(0, p.clone());
             }
-            let win = shell::item_from_path(&p).and_then(|x| x.cast::<IShellItem2>()).and_then(|x| unsafe { x.GetUInt32(&key) });
-            let ours = if cloud::needs_shell(e.attrs, e.tag) { cloud::folder_state(&p) } else { cloud::state(e.attrs, e.tag, sync) };
+            let win = shell::item_from_path(&p)
+                .and_then(|x| x.cast::<IShellItem2>())
+                .and_then(|x| unsafe { x.GetUInt32(&key) });
+            let ours = if cloud::needs_shell(e.attrs, e.tag) {
+                cloud::folder_state(&p)
+            } else {
+                cloud::state(e.attrs, e.tag, sync)
+            };
             use cloud::CloudState::{self, *};
-            let ok = matches!((win.as_ref().ok(), ours), (Option::None | Some(0), CloudState::None) | (Some(1), OnlineOnly) | (Some(2), Available) | (Some(3), AlwaysAvailable) | (Some(4 | 5 | 6 | 10), Pending) | (Some(9), Excluded));
+            let ok = matches!(
+                (win.as_ref().ok(), ours),
+                (Option::None | Some(0), CloudState::None)
+                    | (Some(1), OnlineOnly)
+                    | (Some(2), Available)
+                    | (Some(3), AlwaysAvailable)
+                    | (Some(4 | 5 | 6 | 10), Pending)
+                    | (Some(9), Excluded)
+            );
             n += 1;
             bad += !ok as u32;
-            *t.entry(format!("{} dir={} attrs={:#x} tag={:#x} windows={:?} ours={ours:?}", if ok { "ok " } else { "BAD" }, e.is_dir(), e.attrs, e.tag, win.ok())).or_default() += 1;
+            *t.entry(format!(
+                "{} dir={} attrs={:#x} tag={:#x} windows={:?} ours={ours:?}",
+                if ok { "ok " } else { "BAD" },
+                e.is_dir(),
+                e.attrs,
+                e.tag,
+                win.ok()
+            ))
+            .or_default() += 1;
         }
     }
     for (k, v) in &t {

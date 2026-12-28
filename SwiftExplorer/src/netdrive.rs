@@ -79,7 +79,10 @@ pub fn mapped() -> Vec<Mapped> {
 
 /// Letters a drive could still get, last ones first, as Windows offers them.
 fn free_letters(used: u32, mapped: &[Mapped]) -> Vec<char> {
-    ('A'..='Z').rev().filter(|c| used & 1 << (*c as u32 - 65) == 0 && !mapped.iter().any(|m| m.drive.starts_with(*c))).collect()
+    ('A'..='Z')
+        .rev()
+        .filter(|c| used & 1 << (*c as u32 - 65) == 0 && !mapped.iter().any(|m| m.drive.starts_with(*c)))
+        .collect()
 }
 
 /// What the user typed, as a connection wants it; or why it cannot work.
@@ -99,7 +102,12 @@ fn tidy(s: &str) -> Result<String, &'static str> {
 
 fn connect(owner: isize, letter: char, to: &str, keep: bool, other: bool) -> WIN32_ERROR {
     let (mut l, mut t) = (wide(&format!("{letter}:")), wide(to));
-    let n = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpLocalName: PWSTR(l.as_mut_ptr()), lpRemoteName: PWSTR(t.as_mut_ptr()), ..Default::default() };
+    let n = NETRESOURCEW {
+        dwType: RESOURCETYPE_DISK,
+        lpLocalName: PWSTR(l.as_mut_ptr()),
+        lpRemoteName: PWSTR(t.as_mut_ptr()),
+        ..Default::default()
+    };
     let mut f = CONNECT_INTERACTIVE.0 | if keep { CONNECT_UPDATE_PROFILE } else { CONNECT_TEMPORARY }.0;
     if other {
         f |= CONNECT_PROMPT.0;
@@ -111,9 +119,13 @@ fn disconnect(name: &str, force: bool) -> WIN32_ERROR {
 }
 fn explain(e: WIN32_ERROR) -> String {
     match e {
-        ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME | ERROR_NO_NET_OR_BAD_PATH => "That folder could not be found. Check the name, and that the other computer is on.".into(),
+        ERROR_BAD_NETPATH | ERROR_BAD_NET_NAME | ERROR_NO_NET_OR_BAD_PATH => {
+            "That folder could not be found. Check the name, and that the other computer is on.".into()
+        }
         ERROR_ACCESS_DENIED => "You don't have permission for that folder. Try a different account.".into(),
-        ERROR_SESSION_CREDENTIAL_CONFLICT => "You are already connected to that computer with another account. Disconnect from it first.".into(),
+        ERROR_SESSION_CREDENTIAL_CONFLICT => {
+            "You are already connected to that computer with another account. Disconnect from it first.".into()
+        }
         ERROR_ALREADY_ASSIGNED | ERROR_DEVICE_ALREADY_REMEMBERED => "That drive letter is already in use.".into(),
         e => windows_core::Error::from(e.to_hresult()).message().trim().to_string(),
     }
@@ -185,7 +197,16 @@ pub fn open(owner: HWND, map: bool, folder: &str, g: Gfx, theme: Theme, opened: 
     }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: shell::app_icon(false), hIconSm: shell::app_icon(true), lpszClassName: w!("SwiftNet"), ..Default::default() };
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(proc),
+            hInstance: inst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: shell::app_icon(false),
+            hIconSm: shell::app_icon(true),
+            lpszClassName: w!("SwiftNet"),
+            ..Default::default()
+        };
         RegisterClassExW(&wc);
         let dpi = GetDpiForWindow(owner).max(96);
         let s = dpi as f32 / 96.0;
@@ -198,22 +219,78 @@ pub fn open(owner: HWND, map: bool, folder: &str, g: Gfx, theme: Theme, opened: 
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut mi);
         let a = mi.rcWork;
-        let (x, y) = (((b.left + b.right - cw) / 2).clamp(a.left, (a.right - cw).max(a.left)), ((b.top + b.bottom - ch) / 2).clamp(a.top, (a.bottom - ch).max(a.top)));
+        let (x, y) = (
+            ((b.left + b.right - cw) / 2).clamp(a.left, (a.right - cw).max(a.left)),
+            ((b.top + b.bottom - ch) / 2).clamp(a.top, (a.bottom - ch).max(a.top)),
+        );
         let title = if map { w!("Map network drive") } else { w!("Disconnect network drives") };
-        let Ok(hwnd) = CreateWindowExW(WS_EX_DLGMODALFRAME, w!("SwiftNet"), title, style, x, y, cw, ch, Some(owner), None, Some(inst.into()), None) else { return };
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_DLGMODALFRAME,
+            w!("SwiftNet"),
+            title,
+            style,
+            x,
+            y,
+            cw,
+            ch,
+            Some(owner),
+            None,
+            Some(inst.into()),
+            None,
+        ) else {
+            return;
+        };
         let d = windows_core::BOOL(theme.dark as i32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d as *const _ as _, 4);
         let c = theme.field;
         let (tx, rx) = channel();
         let mut n = Net {
-            hwnd, g, theme, s, map, drives: None, picked: vec![], letter: None, keep: true, other: false, force: false, busy: false, note: String::new(), edit: HWND::default(),
-            font: HFONT::default(), brush: CreateSolidBrush(COLORREF((c & 0xff) << 16 | c & 0xff00 | (c >> 16) & 0xff)), hits: vec![], hover: None, focus: None, menu: false, close: false, tx, rx, opened, leave,
+            hwnd,
+            g,
+            theme,
+            s,
+            map,
+            drives: None,
+            picked: vec![],
+            letter: None,
+            keep: true,
+            other: false,
+            force: false,
+            busy: false,
+            note: String::new(),
+            edit: HWND::default(),
+            font: HFONT::default(),
+            brush: CreateSolidBrush(COLORREF((c & 0xff) << 16 | c & 0xff00 | (c >> 16) & 0xff)),
+            hits: vec![],
+            hover: None,
+            focus: None,
+            menu: false,
+            close: false,
+            tx,
+            rx,
+            opened,
+            leave,
         };
         n.g.scale = s;
         if map {
-            let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), w!(""), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, Some(hwnd), Some(HMENU(1 as _)), Some(inst.into()), None).unwrap_or_default();
+            let e = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                w!(""),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                0,
+                0,
+                10,
+                10,
+                Some(hwnd),
+                Some(HMENU(1 as _)),
+                Some(inst.into()),
+                None,
+            )
+            .unwrap_or_default();
             let _ = SetWindowSubclass(e, Some(edit_proc), 1, hwnd.0 as usize);
-            let _ = SetWindowTheme(e, if theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
+            let _ =
+                SetWindowTheme(e, if theme.dark { w!("DarkMode_Explorer") } else { w!("Explorer") }, PCWSTR::null());
             let _ = SetWindowTextW(e, PCWSTR(wide(folder).as_ptr()));
             n.edit = e;
             n.lay();
@@ -244,7 +321,10 @@ impl Net {
         self.job(|_| Got::List(mapped()));
     }
     fn letters(&self) -> Vec<char> {
-        free_letters(unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() }, self.drives.as_deref().unwrap_or_default())
+        free_letters(
+            unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() },
+            self.drives.as_deref().unwrap_or_default(),
+        )
     }
     fn text(&self) -> String {
         let mut b = vec![0u16; 2048];
@@ -254,7 +334,22 @@ impl Net {
     fn lay(&mut self) {
         unsafe {
             let _ = DeleteObject(self.font.into());
-            self.font = CreateFontW(-(12.5 * self.s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text"));
+            self.font = CreateFontW(
+                -(12.5 * self.s).round() as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI Variable Text"),
+            );
             SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
             let k = |v: f32| (v * self.s).round() as i32;
             let _ = SetWindowPos(self.edit, None, k(97.0), k(118.0), k(286.0), k(21.0), SWP_NOZORDER | SWP_NOACTIVATE);
@@ -293,13 +388,17 @@ impl Net {
             }
             Got::Gone(bad) => {
                 self.busy = false;
-                let open = bad.iter().any(|b| matches!(b.1, ERROR_OPEN_FILES | ERROR_DEVICE_IN_USE | ERROR_ACTIVE_CONNECTIONS));
+                let open = bad
+                    .iter()
+                    .any(|b| matches!(b.1, ERROR_OPEN_FILES | ERROR_DEVICE_IN_USE | ERROR_ACTIVE_CONNECTIONS));
                 self.force = open;
                 self.close = bad.is_empty();
                 self.picked = bad.iter().map(|b| b.0.clone()).collect();
                 self.note = match bad.first() {
                     None => String::new(),
-                    Some((n, _)) if open => format!("Files on {n} are still open. Changes that are not saved may be lost if you disconnect it."),
+                    Some((n, _)) if open => format!(
+                        "Files on {n} are still open. Changes that are not saved may be lost if you disconnect it."
+                    ),
                     Some((n, e)) => format!("{n}: {}", explain(*e)),
                 };
                 self.find();
@@ -326,18 +425,24 @@ impl Net {
         let (v, force) = (self.picked.clone(), std::mem::take(&mut self.force));
         self.busy = true;
         (self.leave)(&v);
-        self.job(move |_| Got::Gone(v.into_iter().filter_map(|n| {
-            let mut e = disconnect(&n, force);
-            // Our own tabs need a moment to let go of it.
-            for _ in 0..10 {
-                if e != ERROR_OPEN_FILES && e != ERROR_DEVICE_IN_USE {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                e = disconnect(&n, force);
-            }
-            (e != NO_ERROR && e != ERROR_NOT_CONNECTED).then_some((n, e))
-        }).collect()));
+        self.job(move |_| {
+            Got::Gone(
+                v.into_iter()
+                    .filter_map(|n| {
+                        let mut e = disconnect(&n, force);
+                        // Our own tabs need a moment to let go of it.
+                        for _ in 0..10 {
+                            if e != ERROR_OPEN_FILES && e != ERROR_DEVICE_IN_USE {
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            e = disconnect(&n, force);
+                        }
+                        (e != NO_ERROR && e != ERROR_NOT_CONNECTED).then_some((n, e))
+                    })
+                    .collect(),
+            )
+        });
     }
     fn click(&mut self, h: Hit) {
         if self.busy && h != Hit::Cancel {
@@ -351,15 +456,17 @@ impl Net {
             }
             Hit::Keep => self.keep = !self.keep,
             Hit::Other => self.other = !self.other,
-            Hit::Drive(i) => if let Some(m) = self.drives.as_ref().and_then(|d| d.get(i)) {
-                let n = m.name().to_string();
-                self.force = false;
-                self.note.clear();
-                match self.picked.iter().position(|p| *p == n) {
-                    Some(k) => drop(self.picked.remove(k)),
-                    None => self.picked.push(n),
+            Hit::Drive(i) => {
+                if let Some(m) = self.drives.as_ref().and_then(|d| d.get(i)) {
+                    let n = m.name().to_string();
+                    self.force = false;
+                    self.note.clear();
+                    match self.picked.iter().position(|p| *p == n) {
+                        Some(k) => drop(self.picked.remove(k)),
+                        None => self.picked.push(n),
+                    }
                 }
-            },
+            }
             Hit::Go => self.go(),
             Hit::Cancel => self.close = true,
         }
@@ -368,9 +475,11 @@ impl Net {
         match k {
             VK_ESCAPE => self.close = true,
             VK_RETURN if self.focus.is_none() => self.go(),
-            VK_RETURN | VK_SPACE => if let Some(f) = self.focus {
-                self.click(f);
-            },
+            VK_RETURN | VK_SPACE => {
+                if let Some(f) = self.focus {
+                    self.click(f);
+                }
+            }
             VK_TAB => {
                 // The text box comes after the letter.
                 let mut v: Vec<Option<Hit>> = self.hits.iter().map(|h| Some(h.1)).collect();
@@ -406,7 +515,20 @@ impl Net {
             self.g.frame(q.inset(-3.0, -3.0), 6.0, t.text, 1.0);
         }
         let bright = (t.accent >> 16 & 255) * 3 + (t.accent >> 8 & 255) * 6 + (t.accent & 255) > 1500;
-        self.g.text(label, q, F::Center, if !on { t.sub & 0x80ffffff } else if !main { t.text } else if bright { 0xff000000 } else { 0xffffffff });
+        self.g.text(
+            label,
+            q,
+            F::Center,
+            if !on {
+                t.sub & 0x80ffffff
+            } else if !main {
+                t.text
+            } else if bright {
+                0xff000000
+            } else {
+                0xffffffff
+            },
+        );
         if on {
             self.hits.push((q, h));
         }
@@ -438,10 +560,25 @@ impl Net {
         }
         if self.g.begin(self.hwnd, c.right as u32, c.bottom as u32, self.theme.bar).is_ok() {
             self.hits.clear();
-            if self.map { self.map_page() } else { self.list_page() }
+            if self.map {
+                self.map_page()
+            } else {
+                self.list_page()
+            }
             let t = self.theme;
-            self.g.text(&if self.busy { "Working on it\u{2026}".to_string() } else { self.note.clone() }, r(20.0, H - 104.0, W - 40.0, 40.0), F::Wrap, if self.busy { t.sub } else { t.text });
-            let label = if self.map { "Connect" } else if self.force { "Disconnect anyway" } else { "Disconnect" };
+            self.g.text(
+                &if self.busy { "Working on it\u{2026}".to_string() } else { self.note.clone() },
+                r(20.0, H - 104.0, W - 40.0, 40.0),
+                F::Wrap,
+                if self.busy { t.sub } else { t.text },
+            );
+            let label = if self.map {
+                "Connect"
+            } else if self.force {
+                "Disconnect anyway"
+            } else {
+                "Disconnect"
+            };
             let on = self.ready();
             self.button(r(W - 270.0, H - 48.0, 140.0, 32.0), label, Hit::Go, on, true);
             self.button(r(W - 120.0, H - 48.0, 100.0, 32.0), "Cancel", Hit::Cancel, true, false);
@@ -459,7 +596,12 @@ impl Net {
     }
     fn map_page(&mut self) {
         let t = self.theme;
-        self.g.text("Choose a drive letter and the folder it should lead to.", r(20.0, 16.0, W - 40.0, 24.0), F::Left, t.sub);
+        self.g.text(
+            "Choose a drive letter and the folder it should lead to.",
+            r(20.0, 16.0, W - 40.0, 24.0),
+            F::Left,
+            t.sub,
+        );
         self.g.text("Drive", r(20.0, 60.0, 64.0, 32.0), F::Left, t.text);
         let l = self.letter.map_or("None free".into(), |l| format!("{l}:"));
         self.button(r(90.0, 60.0, 90.0, 32.0), &format!("{l}   \u{25BE}"), Hit::Letter, true, false);
@@ -475,8 +617,17 @@ impl Net {
     fn list_page(&mut self) {
         let t = self.theme;
         let v = match &self.drives {
-            None => return self.g.text("Looking for network drives\u{2026}", r(20.0, 16.0, W - 40.0, 24.0), F::Left, t.sub),
-            Some(v) if v.is_empty() => return self.g.text("There are no network drives.", r(20.0, 16.0, W - 40.0, 24.0), F::Left, t.sub),
+            None => {
+                return self.g.text(
+                    "Looking for network drives\u{2026}",
+                    r(20.0, 16.0, W - 40.0, 24.0),
+                    F::Left,
+                    t.sub,
+                );
+            }
+            Some(v) if v.is_empty() => {
+                return self.g.text("There are no network drives.", r(20.0, 16.0, W - 40.0, 24.0), F::Left, t.sub);
+            }
             Some(v) => v.clone(),
         };
         self.g.text("Choose the drives to disconnect.", r(20.0, 16.0, W - 40.0, 24.0), F::Left, t.sub);
@@ -488,7 +639,12 @@ impl Net {
         for (i, m) in v.iter().enumerate() {
             let q = r(16.0 + (i / per) as f32 * cw, 46.0 + (i % per) as f32 * tall, cw - 4.0, tall - 2.0);
             let on = self.picked.iter().any(|p| p == m.name());
-            self.tick(q, &format!("{}  {}{}", m.drive, m.remote, if m.live { "" } else { "  (not connected)" }), on, Hit::Drive(i));
+            self.tick(
+                q,
+                &format!("{}  {}{}", m.drive, m.remote, if m.live { "" } else { "  (not connected)" }),
+                on,
+                Hit::Drive(i),
+            );
         }
     }
 }
@@ -531,7 +687,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     if let Some(r) = crate::access::message(h, m, wp, lp) {
         return r;
     }
-    let mine = |w: &Option<Rc<RefCell<Net>>>| w.as_ref().filter(|n| n.try_borrow().map_or(true, |n| n.hwnd == h)).cloned();
+    let mine =
+        |w: &Option<Rc<RefCell<Net>>>| w.as_ref().filter(|n| n.try_borrow().map_or(true, |n| n.hwnd == h)).cloned();
     let Some(n) = WIN.with(|w| mine(&w.borrow())) else { return unsafe { DefWindowProcW(h, m, wp, lp) } };
     unsafe {
         if m == WM_NCDESTROY {
@@ -560,23 +717,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
-            WM_GOT => while let Ok(g) = p.rx.try_recv() {
-                p.take(g);
-            },
+            WM_GOT => {
+                while let Ok(g) = p.rx.try_recv() {
+                    p.take(g);
+                }
+            }
             WM_MOUSEMOVE => {
                 let o = at(&p);
                 if o == p.hover {
                     return LRESULT(0);
                 }
                 p.hover = o;
-                let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                let mut t = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
                 let _ = TrackMouseEvent(&mut t);
             }
             0x2A3 => p.hover = None, // WM_MOUSELEAVE
-            WM_LBUTTONDOWN => if let Some(o) = at(&p) {
-                p.focus = Some(o);
-                p.click(o);
-            },
+            WM_LBUTTONDOWN => {
+                if let Some(o) = at(&p) {
+                    p.focus = Some(o);
+                    p.click(o);
+                }
+            }
             WM_KEYDOWN => p.key(VIRTUAL_KEY(wp.0 as u16)),
             WM_EDIT_KEY if wp.0 == 0 => p.focus = None,
             WM_EDIT_KEY => p.key(VIRTUAL_KEY(wp.0 as u16)),
@@ -594,7 +760,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let q = *(lp.0 as *const RECT);
                 p.lay();
                 drop(p);
-                let _ = SetWindowPos(h, None, q.left, q.top, q.right - q.left, q.bottom - q.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    h,
+                    None,
+                    q.left,
+                    q.top,
+                    q.right - q.left,
+                    q.bottom - q.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 return LRESULT(0);
             }
             _ => {
@@ -612,7 +786,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         } else if menu && !letters.is_empty() {
             let mut pt = POINT { x: (90.0 * s) as i32, y: (94.0 * s) as i32 };
             let _ = ClientToScreen(h, &mut pt);
-            let rows = letters.iter().map(|l| Row::new(&format!("{l}:"), Kind::Path(l.to_string())).check(Some(*l) == now)).collect();
+            let rows = letters
+                .iter()
+                .map(|l| Row::new(&format!("{l}:"), Kind::Path(l.to_string())).check(Some(*l) == now))
+                .collect();
             if let Some(Kind::Path(l)) = menu::show(h, &mut Menu { rows, ..Default::default() }, pt, g, t, false) {
                 n.borrow_mut().letter = l.chars().next();
                 let _ = InvalidateRect(Some(h), None, false);

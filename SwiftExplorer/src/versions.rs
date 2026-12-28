@@ -22,7 +22,14 @@ pub struct Version {
 /// `local` together with the versions OneDrive keeps, which can take a while.
 pub fn with_cloud(path: &str, mut local: Vec<Version>) -> std::result::Result<Vec<Version>, String> {
     let c = crate::drive::versions(path)?;
-    local.extend(c.into_iter().map(|(id, modified, size)| Version { path: path.into(), modified, size, dir: false, from: "OneDrive".into(), cloud: Some(id) }));
+    local.extend(c.into_iter().map(|(id, modified, size)| Version {
+        path: path.into(),
+        modified,
+        size,
+        dir: false,
+        from: "OneDrive".into(),
+        cloud: Some(id),
+    }));
     local.sort_by_key(|x| std::cmp::Reverse(x.modified));
     Ok(local)
 }
@@ -32,14 +39,20 @@ pub fn list(path: &str) -> Vec<Version> {
     let mut v = vec![];
     if let Some((root, rest)) = share_of(path) {
         for (token, when) in snapshots(&root) {
-            add(&mut v, join(&format!("{root}{token}"), rest), format!("Snapshot, {}", crate::engine::format_time(when)));
+            add(
+                &mut v,
+                join(&format!("{root}{token}"), rest),
+                format!("Snapshot, {}", crate::engine::format_time(when)),
+            );
         }
     }
     // The dated way does not reach every restore point.
     if v.is_empty() && path.as_bytes().get(1) == Some(&b':') && !path.starts_with("::") {
         let serial = |p: &str| {
             let mut n = 0;
-            unsafe { GetVolumeInformationW(PCWSTR(wide(p).as_ptr()), None, Some(&mut n), None, None, None) }.ok().map(|_| n)
+            unsafe { GetVolumeInformationW(PCWSTR(wide(p).as_ptr()), None, Some(&mut n), None, None, None) }
+                .ok()
+                .map(|_| n)
         };
         let here = serial(&path[..3.min(path.len())]);
         for n in (1..=512).rev() {
@@ -60,14 +73,16 @@ fn add(v: &mut Vec<Version>, path: String, from: String) {
     }
 }
 fn tidy(mut v: Vec<Version>, now: Option<(i64, u64)>) -> Vec<Version> {
-    v.sort_by(|a, b| b.modified.cmp(&a.modified));
+    v.sort_by_key(|x| std::cmp::Reverse(x.modified));
     // The same contents appear in one snapshot after another.
     let mut seen: Vec<(i64, u64)> = now.into_iter().collect();
-    v.retain(|x| x.dir || {
-        let k = (x.modified, x.size);
-        let new = !seen.contains(&k);
-        seen.push(k);
-        new
+    v.retain(|x| {
+        x.dir || {
+            let k = (x.modified, x.size);
+            let new = !seen.contains(&k);
+            seen.push(k);
+            new
+        }
     });
     v
 }
@@ -83,19 +98,56 @@ fn share_of(path: &str) -> Option<(String, &str)> {
         return p.contains('\\').then(|| (format!(r"\\{}\", &p[..n]), p.get(n + 1..).unwrap_or("")));
     }
     let b = path.as_bytes();
-    (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| (format!(r"\\localhost\{}$\", &path[..1]), path.get(3..).unwrap_or("")))
+    (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+        .then(|| (format!(r"\\localhost\{}$\", &path[..1]), path.get(3..).unwrap_or("")))
 }
 
 /// The snapshots a file server offers for a share.
 fn snapshots(root: &str) -> Vec<(String, i64)> {
-    type Control = unsafe extern "system" fn(HANDLE, HANDLE, usize, usize, *mut [usize; 2], u32, *const u8, u32, *mut u8, u32) -> i32;
+    type Control = unsafe extern "system" fn(
+        HANDLE,
+        HANDLE,
+        usize,
+        usize,
+        *mut [usize; 2],
+        u32,
+        *const u8,
+        u32,
+        *mut u8,
+        u32,
+    ) -> i32;
     const ENUMERATE: u32 = 0x144064;
     unsafe {
-        let Ok(h) = CreateFileW(PCWSTR(wide(root).as_ptr()), FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0 | FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) else { return vec![] };
-        let f = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows_core::s!("NtFsControlFile")));
+        let Ok(h) = CreateFileW(
+            PCWSTR(wide(root).as_ptr()),
+            FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0 | FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        ) else {
+            return vec![];
+        };
+        let f = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("ntdll.dll")).ok().and_then(|m| {
+            windows::Win32::System::LibraryLoader::GetProcAddress(m, windows_core::s!("NtFsControlFile"))
+        });
         let mut b = vec![0u32; 32 << 10];
         let mut io = [0usize; 2];
-        let ok = f.is_some_and(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Control>(f)(h, HANDLE::default(), 0, 0, &mut io, ENUMERATE, std::ptr::null(), 0, b.as_mut_ptr() as _, 128 << 10) == 0);
+        let ok = f.is_some_and(|f| {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Control>(f)(
+                h,
+                HANDLE::default(),
+                0,
+                0,
+                &mut io,
+                ENUMERATE,
+                std::ptr::null(),
+                0,
+                b.as_mut_ptr() as _,
+                128 << 10,
+            ) == 0
+        });
         let _ = CloseHandle(h);
         if !ok {
             return vec![];
@@ -126,10 +178,24 @@ fn utc(n: &[u16]) -> Option<i64> {
 
 /// The folder File History copies this PC's files to, when it is set up.
 fn history_root() -> Option<String> {
-    let c = std::fs::read(format!(r"{}\Microsoft\Windows\FileHistory\Configuration\Config1.xml", std::env::var("LOCALAPPDATA").ok()?)).ok()?;
-    let c = if c.starts_with(&[0xff, 0xfe]) { String::from_utf16_lossy(&c[2..].chunks_exact(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect::<Vec<_>>()) } else { String::from_utf8_lossy(&c).into_owned() };
-    let tag = |t: &str| c.split_once(&format!("<{t}>")).and_then(|x| x.1.split_once("</")).map(|x| x.0.trim().to_string());
-    Some(format!(r"{}\FileHistory\{}\{}\Data", tag("TargetUrl")?.trim_end_matches('\\'), tag("UserName")?, tag("PCName")?))
+    let c = std::fs::read(format!(
+        r"{}\Microsoft\Windows\FileHistory\Configuration\Config1.xml",
+        std::env::var("LOCALAPPDATA").ok()?
+    ))
+    .ok()?;
+    let c = if c.starts_with(&[0xff, 0xfe]) {
+        String::from_utf16_lossy(&c[2..].chunks_exact(2).map(|x| u16::from_le_bytes([x[0], x[1]])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&c).into_owned()
+    };
+    let tag =
+        |t: &str| c.split_once(&format!("<{t}>")).and_then(|x| x.1.split_once("</")).map(|x| x.0.trim().to_string());
+    Some(format!(
+        r"{}\FileHistory\{}\{}\Data",
+        tag("TargetUrl")?.trim_end_matches('\\'),
+        tag("UserName")?,
+        tag("PCName")?
+    ))
 }
 /// Copies there are called "name (2026_12_28 01_02_03 UTC).ext".
 fn history(root: &str, path: &str, v: &mut Vec<Version>) {
@@ -139,8 +205,19 @@ fn history(root: &str, path: &str, v: &mut Vec<Version>) {
     let Ok(d) = std::fs::read_dir(long(&there)) else { return };
     for e in d.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        let Some(when) = n.strip_prefix(stem).and_then(|r| r.strip_suffix(ext)).and_then(|r| r.strip_prefix(" (")).and_then(|r| r.strip_suffix(" UTC)")) else { continue };
-        let Some(t) = when.split(['_', ' ']).map(|x| x.parse().ok()).collect::<Option<Vec<u16>>>().and_then(|n| utc(&n)) else { continue };
+        let Some(when) = n
+            .strip_prefix(stem)
+            .and_then(|r| r.strip_suffix(ext))
+            .and_then(|r| r.strip_prefix(" ("))
+            .and_then(|r| r.strip_suffix(" UTC)"))
+        else {
+            continue;
+        };
+        let Some(t) =
+            when.split(['_', ' ']).map(|x| x.parse().ok()).collect::<Option<Vec<u16>>>().and_then(|n| utc(&n))
+        else {
+            continue;
+        };
         add(v, join(&there, &n), format!("File History, {}", crate::engine::format_time(t)));
     }
 }
@@ -163,7 +240,16 @@ pub fn open(v: &Version) -> Result<()> {
     let dir = files::temp_dir("Versions")?;
     let to = join(&dir, &split(&v.path).unwrap_or_default().1);
     let from = local(v)?;
-    unsafe { CopyFileExW(PCWSTR(extended(&from).as_ptr()), PCWSTR(extended(&to).as_ptr()), None, None, None, Default::default()) }?;
+    unsafe {
+        CopyFileExW(
+            PCWSTR(extended(&from).as_ptr()),
+            PCWSTR(extended(&to).as_ptr()),
+            None,
+            None,
+            None,
+            Default::default(),
+        )
+    }?;
     unsafe { SetFileAttributesW(PCWSTR(extended(&to).as_ptr()), FILE_ATTRIBUTE_READONLY) }?;
     shell::run(&to, "", "", "open");
     Ok(())
@@ -191,7 +277,13 @@ mod tests {
         let d = std::env::temp_dir().join(format!("swx_hist_{}", std::process::id()));
         let there = d.join(r"C\work");
         std::fs::create_dir_all(&there).unwrap();
-        for n in ["a (2026_01_02 03_04_05 UTC).txt", "a (2026_02_02 03_04_05 UTC).txt", "a (copy).txt", "ab (2026_01_02 03_04_05 UTC).txt", "a (2026_01_02 03_04_05 UTC).doc"] {
+        for n in [
+            "a (2026_01_02 03_04_05 UTC).txt",
+            "a (2026_02_02 03_04_05 UTC).txt",
+            "a (copy).txt",
+            "ab (2026_01_02 03_04_05 UTC).txt",
+            "a (2026_01_02 03_04_05 UTC).doc",
+        ] {
             std::fs::write(there.join(n), n).unwrap();
         }
         let mut v = vec![];
@@ -202,7 +294,14 @@ mod tests {
     }
     #[test]
     fn repeats_are_dropped() {
-        let v = |m, s, dir| Version { path: format!("{m}{s}"), modified: m, size: s, dir, from: String::new(), cloud: None };
+        let v = |m, s, dir| Version {
+            path: format!("{m}{s}"),
+            modified: m,
+            size: s,
+            dir,
+            from: String::new(),
+            cloud: None,
+        };
         let t = tidy(vec![v(1, 1, false), v(3, 1, false), v(1, 1, false), v(5, 5, false)], Some((5, 5)));
         assert_eq!(t.iter().map(|x| x.modified).collect::<Vec<_>>(), [3, 1]);
         assert_eq!(tidy(vec![v(1, 0, true), v(1, 0, true)], None).len(), 2);

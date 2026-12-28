@@ -14,9 +14,9 @@ use std::collections::{HashMap, HashSet};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
@@ -203,7 +203,13 @@ impl Meta {
 }
 pub fn meta(p: &str) -> Result<Meta> {
     let m = std::fs::symlink_metadata(long(p)).map_err(win)?;
-    Ok(Meta { attrs: m.file_attributes(), size: if m.file_attributes() & DIR != 0 { 0 } else { m.file_size() }, time: m.last_write_time() as i64, made: m.creation_time() as i64, link: m.is_symlink() })
+    Ok(Meta {
+        attrs: m.file_attributes(),
+        size: if m.file_attributes() & DIR != 0 { 0 } else { m.file_size() },
+        time: m.last_write_time() as i64,
+        made: m.creation_time() as i64,
+        link: m.is_symlink(),
+    })
 }
 /// A new empty folder of ours for opening copies from. Those of earlier days
 /// are cleared out.
@@ -211,7 +217,9 @@ pub fn temp_dir(kind: &str) -> Result<String> {
     let base = join(&join(std::env::temp_dir().to_string_lossy().trim_end_matches('\\'), "SwiftExplorer"), kind);
     let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
     for e in std::fs::read_dir(long(&base)).into_iter().flatten().flatten() {
-        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) && e.file_name().to_string_lossy().starts_with("open-") {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old)
+            && e.file_name().to_string_lossy().starts_with("open-")
+        {
             clear(&e.path());
         }
     }
@@ -263,7 +271,10 @@ pub fn restore(look: Option<Look>, from: String, to: String, beside: bool) -> Op
                     Err(e) => o.error = Some(e),
                 }
             } else {
-                out.lock().unwrap().error = Some(Error::new(E_FAIL, "The present file could not be moved to the Recycle Bin, so the earlier version was saved beside it."));
+                out.lock().unwrap().error = Some(Error::new(
+                    E_FAIL,
+                    "The present file could not be moved to the Recycle Bin, so the earlier version was saved beside it.",
+                ));
             }
         }
         let o = out.into_inner().unwrap();
@@ -280,7 +291,16 @@ fn real(p: &str) -> Option<String> {
 }
 fn file_id(p: &str) -> Option<(u32, u64)> {
     unsafe {
-        let h = CreateFileW(PCWSTR(extended(p).as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None).ok()?;
+        let h = CreateFileW(
+            PCWSTR(extended(p).as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+        .ok()?;
         let mut i = BY_HANDLE_FILE_INFORMATION::default();
         let r = GetFileInformationByHandle(h, &mut i);
         let _ = CloseHandle(h);
@@ -303,13 +323,18 @@ pub fn is_root(p: &str) -> bool {
     }
 }
 pub fn set_attrs(p: &str, a: u32) -> Result<()> {
-    unsafe { SetFileAttributesW(PCWSTR(extended(p).as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if a == 0 { 0x80 } else { a })) }
+    unsafe {
+        SetFileAttributesW(PCWSTR(extended(p).as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if a == 0 { 0x80 } else { a }))
+    }
 }
 /// Test builds can only move or delete what the tests made themselves.
 #[inline]
 pub fn fence(p: &str) {
     #[cfg(test)]
-    assert!(p.contains(r"\swx_") || bin_note(p).is_some_and(|_| bin_origin(p).is_some_and(|o| o.contains(r"\swx_"))), "test tried to change {p}");
+    assert!(
+        p.contains(r"\swx_") || bin_note(p).is_some_and(|_| bin_origin(p).is_some_and(|o| o.contains(r"\swx_"))),
+        "test tried to change {p}"
+    );
     let _ = p;
 }
 /// Also allows what is inside a recycled folder.
@@ -355,11 +380,14 @@ pub fn variant(p: &str, dir: bool, names: Names, n: u32) -> String {
     let (d, name) = split(p).unwrap_or_default();
     let at = if dir { name.len() } else { name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len()) };
     let (stem, ext) = name.split_at(at);
-    join(&d, &match (names, n) {
-        (Names::Copy, 1) => format!("{stem} - Copy{ext}"),
-        (Names::Copy, n) => format!("{stem} - Copy ({n}){ext}"),
-        (_, n) => format!("{stem} ({}){ext}", n + 1),
-    })
+    join(
+        &d,
+        &match (names, n) {
+            (Names::Copy, 1) => format!("{stem} - Copy{ext}"),
+            (Names::Copy, n) => format!("{stem} - Copy ({n}){ext}"),
+            (_, n) => format!("{stem} ({}){ext}", n + 1),
+        },
+    )
 }
 
 /// The information file that goes with an item in the Recycle Bin.
@@ -376,7 +404,8 @@ pub fn bin_origin(p: &str) -> Option<String> {
         1 => 24,
         _ => return None,
     };
-    let w: Vec<u16> = b.get(at..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+    let w: Vec<u16> =
+        b.get(at..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
     Some(String::from_utf16_lossy(&w)).filter(|s| split(s).is_some_and(|x| !x.1.is_empty()))
 }
 
@@ -418,7 +447,9 @@ fn users_of(paths: &[&str]) -> Vec<String> {
 
 /// Runs with more rights than the user's other programs have.
 pub fn raised() -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {
         let mut t = Default::default();
@@ -426,7 +457,9 @@ pub fn raised() -> bool {
             return false;
         }
         let (mut kind, mut n) = (TOKEN_ELEVATION_TYPE::default(), 0);
-        let ok = GetTokenInformation(t, TokenElevationType, Some(&raw mut kind as _), size_of_val(&kind) as u32, &mut n).is_ok();
+        let ok =
+            GetTokenInformation(t, TokenElevationType, Some(&raw mut kind as _), size_of_val(&kind) as u32, &mut n)
+                .is_ok();
         let _ = CloseHandle(t);
         ok && kind == TokenElevationTypeFull
     }
@@ -438,11 +471,14 @@ pub fn elevated() -> bool {
 /// How many files to work on at once.
 fn lanes(dirs: &[&str]) -> usize {
     let n = std::thread::available_parallelism().map_or(4, |c| c.get()).clamp(2, 8);
-    dirs.iter().map(|d| match drive_kind(d) {
-        Some(true) => 1,  // moving heads
-        Some(false) => n,
-        None => 4,        // network and unknown
-    }).min().unwrap_or(1)
+    dirs.iter()
+        .map(|d| match drive_kind(d) {
+            Some(true) => 1, // moving heads
+            Some(false) => n,
+            None => 4, // network and unknown
+        })
+        .min()
+        .unwrap_or(1)
 }
 /// Some(true) for a hard disk, Some(false) for an SSD.
 fn drive_kind(p: &str) -> Option<bool> {
@@ -451,11 +487,33 @@ fn drive_kind(p: &str) -> Option<bool> {
         return None;
     }
     unsafe {
-        let h = CreateFileW(PCWSTR(engine::wide(&format!(r"\\.\{}", &p[..2])).as_ptr()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
-        let q = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, QueryType: PropertyStandardQuery, ..Default::default() };
+        let h = CreateFileW(
+            PCWSTR(engine::wide(&format!(r"\\.\{}", &p[..2])).as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .ok()?;
+        let q = STORAGE_PROPERTY_QUERY {
+            PropertyId: StorageDeviceSeekPenaltyProperty,
+            QueryType: PropertyStandardQuery,
+            ..Default::default()
+        };
         let mut d = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
         let mut n = 0;
-        let r = windows::Win32::System::IO::DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, Some(&q as *const _ as _), size_of_val(&q) as u32, Some(&mut d as *mut _ as _), size_of_val(&d) as u32, Some(&mut n), None);
+        let r = windows::Win32::System::IO::DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&q as *const _ as _),
+            size_of_val(&q) as u32,
+            Some(&mut d as *mut _ as _),
+            size_of_val(&d) as u32,
+            Some(&mut n),
+            None,
+        );
         let _ = CloseHandle(h);
         r.ok().map(|_| d.IncursSeekPenalty != 0)
     }
@@ -471,19 +529,40 @@ fn keep_rights(old: &str, new: &str) {
     use windows::Win32::Security::*;
     unsafe {
         let (mut acl, mut sd) = (std::ptr::null_mut(), PSECURITY_DESCRIPTOR::default());
-        if GetNamedSecurityInfoW(PCWSTR(extended(old).as_ptr()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut acl), None, &mut sd).is_err() {
+        if GetNamedSecurityInfoW(
+            PCWSTR(extended(old).as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut acl),
+            None,
+            &mut sd,
+        )
+        .is_err()
+        {
             return;
         }
         let mut c = SECURITY_DESCRIPTOR_CONTROL::default();
         let mut rev = 0;
         let closed = GetSecurityDescriptorControl(sd, &mut c.0, &mut rev).is_ok() && c.0 & SE_DACL_PROTECTED.0 != 0;
-        let own = !acl.is_null() && (0..(*acl).AceCount as u32).any(|i| {
-            let mut a = std::ptr::null_mut();
-            GetAce(acl, i, &mut a).is_ok() && (*(a as *const ACE_HEADER)).AceFlags & 0x10 == 0
-        });
+        let own = !acl.is_null()
+            && (0..(*acl).AceCount as u32).any(|i| {
+                let mut a = std::ptr::null_mut();
+                GetAce(acl, i, &mut a).is_ok() && (*(a as *const ACE_HEADER)).AceFlags & 0x10 == 0
+            });
         if closed || own {
-            let kind = DACL_SECURITY_INFORMATION | if closed { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
-            let _ = SetNamedSecurityInfoW(PCWSTR(extended(new).as_ptr()), SE_FILE_OBJECT, kind, None, None, Some(acl), None);
+            let kind = DACL_SECURITY_INFORMATION
+                | if closed { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
+            let _ = SetNamedSecurityInfoW(
+                PCWSTR(extended(new).as_ptr()),
+                SE_FILE_OBJECT,
+                kind,
+                None,
+                None,
+                Some(acl),
+                None,
+            );
         }
         let _ = LocalFree(Some(HLOCAL(sd.0)));
     }
@@ -542,7 +621,18 @@ pub struct Job<'a> {
 
 /// Do `act` to every task. Results are added to `out`.
 pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Outcome>) {
-    let mut job = Job { act, ui, live, out, picks: HashMap::new(), wrote: Default::default(), streams: Default::default(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
+    let mut job = Job {
+        act,
+        ui,
+        live,
+        out,
+        picks: HashMap::new(),
+        wrote: Default::default(),
+        streams: Default::default(),
+        memory: Default::default(),
+        big: Mutex::new(()),
+        serial: AtomicU64::new(0),
+    };
     let mut nodes = vec![];
     let mut volumes: HashMap<String, Option<u32>> = HashMap::new();
     let mut vol = |p: &str| *volumes.entry(p.to_string()).or_insert_with(|| file_id(p).map(|x| x.0));
@@ -558,7 +648,8 @@ pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Out
         if act != Act::Delete {
             let (from, to) = (split(&t.src).unwrap_or_default().0, split(&t.dst).unwrap_or_default().0);
             let folder = meta(&t.src).is_ok_and(|m| m.dir() && !m.link);
-            if folder && let (Some(a), Some(b)) = (real(&t.src), real(&to))
+            if folder
+                && let (Some(a), Some(b)) = (real(&t.src), real(&to))
                 && format!("{b}\\").starts_with(&format!("{a}\\"))
             {
                 job.trouble(What::Inside, &t.src, Error::from(E_INVALIDARG), &[]);
@@ -574,7 +665,13 @@ pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Out
         let found = job.find_clashes(&nodes);
         if !found.is_empty() {
             match ui.clashes(&found) {
-                Some(p) => job.picks = found.iter().zip(p).map(|(c, p)| ((c.src.path.to_lowercase(), c.dst.path.to_lowercase()), p)).collect(),
+                Some(p) => {
+                    job.picks = found
+                        .iter()
+                        .zip(p)
+                        .map(|(c, p)| ((c.src.path.to_lowercase(), c.dst.path.to_lowercase()), p))
+                        .collect()
+                }
                 None => {
                     out.lock().unwrap().error = Some(err(183));
                     live.cancel.store(true, Relaxed);
@@ -622,10 +719,18 @@ impl Job<'_> {
     }
     fn for_admin(&self, n: &Node, pick: Option<Pick>) {
         let pick = pick.or_else(|| self.picked(n));
-        self.out.lock().unwrap().admin.push((self.act, Task { src: n.src.clone(), dst: n.dst.clone(), names: n.names, pick }));
+        self.out
+            .lock()
+            .unwrap()
+            .admin
+            .push((self.act, Task { src: n.src.clone(), dst: n.dst.clone(), names: n.names, pick }));
     }
     fn delete_as_admin(&self, src: &str) {
-        self.out.lock().unwrap().admin.push((Act::Delete, Task { src: src.into(), dst: String::new(), names: Names::Ask, pick: None }));
+        self.out
+            .lock()
+            .unwrap()
+            .admin
+            .push((Act::Delete, Task { src: src.into(), dst: String::new(), names: Names::Ask, pick: None }));
     }
     fn skip(&self) {
         self.out.lock().unwrap().skipped += 1;
@@ -638,7 +743,12 @@ impl Job<'_> {
     fn find_clashes(&self, nodes: &[Node]) -> Vec<Clash> {
         let mut out = vec![];
         let side = |p: &str, m: &Meta| Side { path: p.into(), size: m.size, time: m.time, dir: m.dir() };
-        let mut todo: Vec<(String, String, Names)> = nodes.iter().rev().filter(|n| n.pick.is_none() && n.names != Names::Copy).map(|n| (n.src.clone(), n.dst.clone(), n.names)).collect();
+        let mut todo: Vec<(String, String, Names)> = nodes
+            .iter()
+            .rev()
+            .filter(|n| n.pick.is_none() && n.names != Names::Copy)
+            .map(|n| (n.src.clone(), n.dst.clone(), n.names))
+            .collect();
         while let Some((src, dst, names)) = todo.pop() {
             if self.live.stopped() {
                 break;
@@ -652,10 +762,19 @@ impl Job<'_> {
                 continue;
             }
             if !merge {
-                out.push(Clash { src: side(&src, &s), dst: side(&dst, &d), can_replace: !s.dir() && !d.dir() && names == Names::Ask });
+                out.push(Clash {
+                    src: side(&src, &s),
+                    dst: side(&dst, &d),
+                    can_replace: !s.dir() && !d.dir() && names == Names::Ask,
+                });
                 continue;
             }
-            let (Ok(a), Ok(b)) = (engine::list_dir(&src, &self.live.cancel, |_| true), engine::list_dir(&dst, &self.live.cancel, |_| true)) else { continue };
+            let (Ok(a), Ok(b)) = (
+                engine::list_dir(&src, &self.live.cancel, |_| true),
+                engine::list_dir(&dst, &self.live.cancel, |_| true),
+            ) else {
+                continue;
+            };
             let there: HashSet<String> = (0..b.len()).map(|i| b.name(i).to_lowercase()).collect();
             for i in (0..a.len()).rev() {
                 let n = a.name(i);
@@ -668,8 +787,10 @@ impl Job<'_> {
     }
 
     fn work(&self, nodes: Vec<Node>) {
-        let copied: Vec<String> = nodes.iter().filter(|n| n.cross || self.act == Act::Delete).map(|n| n.src.clone()).collect();
-        let bins: Vec<(String, String)> = nodes.iter().filter_map(|n| Some((n.src.clone(), bin_note(&n.src)?))).collect();
+        let copied: Vec<String> =
+            nodes.iter().filter(|n| n.cross || self.act == Act::Delete).map(|n| n.src.clone()).collect();
+        let bins: Vec<(String, String)> =
+            nodes.iter().filter_map(|n| Some((n.src.clone(), bin_note(&n.src)?))).collect();
         let to = nodes.first().and_then(|n| split(&n.dst)).map(|x| x.0);
         let n = if copied.is_empty() { 1 } else { lanes(&[&nodes[0].src, to.as_deref().unwrap_or(&nodes[0].src)]) };
         if copied.is_empty() {
@@ -735,7 +856,9 @@ impl Job<'_> {
         self.live.all_files.fetch_add(c.files, Relaxed);
         self.live.all_bytes.fetch_add(c.bytes, Relaxed);
         self.live.counted.store(true, Relaxed);
-        if self.act != Act::Delete && let Some(free) = to.and_then(free_space) {
+        if self.act != Act::Delete
+            && let Some(free) = to.and_then(free_space)
+        {
             let need = c.bytes.saturating_sub(self.live.bytes.load(Relaxed));
             if need > free {
                 self.live.paused.store(true, Relaxed);
@@ -746,7 +869,13 @@ impl Job<'_> {
     }
 
     fn picked(&self, n: &Node) -> Option<Pick> {
-        n.pick.or_else(|| if self.picks.is_empty() { None } else { self.picks.get(&(n.src.to_lowercase(), n.dst.to_lowercase())).copied() })
+        n.pick.or_else(|| {
+            if self.picks.is_empty() {
+                None
+            } else {
+                self.picks.get(&(n.src.to_lowercase(), n.dst.to_lowercase())).copied()
+            }
+        })
     }
     /// The name turned out to be taken. None: leave this one.
     fn decide(&self, n: &Node, m: &Meta) -> Option<Pick> {
@@ -847,7 +976,10 @@ impl Job<'_> {
                     return self.open_folder(n, m, true, tx, stack, folders);
                 }
                 Err(e) if taken(&e) => {
-                    if n.names == Names::Ask && self.picked(&n) != Some(Pick::Both) && std::fs::metadata(long(&n.dst)).is_ok_and(|d| d.is_dir()) {
+                    if n.names == Names::Ask
+                        && self.picked(&n) != Some(Pick::Both)
+                        && std::fs::metadata(long(&n.dst)).is_ok_and(|d| d.is_dir())
+                    {
                         if same_place(&n.src, &n.dst) {
                             return;
                         }
@@ -902,7 +1034,12 @@ impl Job<'_> {
                 }
                 80 | 183 if pick != Some(Pick::Replace) => {
                     if pick.is_none() {
-                        if m.dir() && !m.link && n.names == Names::Ask && self.picked(n) != Some(Pick::Both) && meta(&n.dst).is_ok_and(|d| d.dir()) {
+                        if m.dir()
+                            && !m.link
+                            && n.names == Names::Ask
+                            && self.picked(n) != Some(Pick::Both)
+                            && meta(&n.dst).is_ok_and(|d| d.dir())
+                        {
                             return if same_place(&n.src, &n.dst) { Some(true) } else { Some(false) };
                         }
                         if same_place(&n.src, &n.dst) && !m.link {
@@ -915,7 +1052,12 @@ impl Job<'_> {
                         n.dst = variant(&base, m.dir(), Names::Ask, tries);
                     }
                 }
-                _ => match self.trouble(What::Move, &n.src, e, &if m.dir() { vec![] } else { vec![n.src.as_str(), n.dst.as_str()] }) {
+                _ => match self.trouble(
+                    What::Move,
+                    &n.src,
+                    e,
+                    &if m.dir() { vec![] } else { vec![n.src.as_str(), n.dst.as_str()] },
+                ) {
                     Answer::Retry => {}
                     Answer::Admin => {
                         self.for_admin(n, pick);
@@ -929,7 +1071,11 @@ impl Job<'_> {
 
     /// Whether extra data stored with an item survives the move, or may be lost.
     fn keeps_extras(&self, n: &Node) -> bool {
-        if self.act != Act::Move || !n.cross || self.takes_streams(&n.dst) || !streams(&n.src).iter().any(|s| !s.eq_ignore_ascii_case(":Zone.Identifier:$DATA")) {
+        if self.act != Act::Move
+            || !n.cross
+            || self.takes_streams(&n.dst)
+            || !streams(&n.src).iter().any(|s| !s.eq_ignore_ascii_case(":Zone.Identifier:$DATA"))
+        {
             return true;
         }
         let mut m = self.memory.lock().unwrap();
@@ -960,7 +1106,15 @@ impl Job<'_> {
     }
 
     /// Queue what is in a folder.
-    fn open_folder(&self, n: Node, m: Meta, made: bool, tx: &SyncSender<Item>, stack: &mut Vec<Node>, folders: &mut Vec<Folder>) {
+    fn open_folder(
+        &self,
+        n: Node,
+        m: Meta,
+        made: bool,
+        tx: &SyncSender<Item>,
+        stack: &mut Vec<Node>,
+        folders: &mut Vec<Folder>,
+    ) {
         let list = loop {
             match engine::list_dir(&n.src, &self.live.cancel, |_| true) {
                 Ok(l) => break l,
@@ -975,7 +1129,15 @@ impl Job<'_> {
         folders.push(Folder { src: n.src.clone(), dst: n.dst.clone(), made, gone: self.act != Act::Copy, m });
         for i in 0..list.len() {
             let (e, name) = (&list.entries[i], list.name(i));
-            let k = Node { src: join(&n.src, &name), dst: if self.act == Act::Delete { String::new() } else { join(&n.dst, &name) }, names: Names::Ask, pick: None, top: false, record: n.record && !made, cross: n.cross };
+            let k = Node {
+                src: join(&n.src, &name),
+                dst: if self.act == Act::Delete { String::new() } else { join(&n.dst, &name) },
+                names: Names::Ask,
+                pick: None,
+                top: false,
+                record: n.record && !made,
+                cross: n.cross,
+            };
             let by_name = self.act == Act::Move && !n.cross;
             if e.is_dir() || by_name || e.attrs & 0x400 != 0 {
                 if by_name {
@@ -986,7 +1148,10 @@ impl Job<'_> {
                 if !self.live.go() {
                     return;
                 }
-                let _ = tx.send(Item { n: k, m: Meta { attrs: e.attrs, size: e.size, time: e.modified, made: 0, link: false } });
+                let _ = tx.send(Item {
+                    n: k,
+                    m: Meta { attrs: e.attrs, size: e.size, time: e.modified, made: 0, link: false },
+                });
             }
         }
     }
@@ -1115,7 +1280,10 @@ impl Job<'_> {
             /// else's, and an error says nothing about who made it.
             ours: bool,
         }
-        unsafe extern "system" fn step(msg: *const COPYFILE2_MESSAGE, ctx: *const core::ffi::c_void) -> COPYFILE2_MESSAGE_ACTION {
+        unsafe extern "system" fn step(
+            msg: *const COPYFILE2_MESSAGE,
+            ctx: *const core::ffi::c_void,
+        ) -> COPYFILE2_MESSAGE_ACTION {
             let (msg, c) = unsafe { (&*msg, &mut *(ctx as *mut Ctx)) };
             if msg.Type == COPYFILE2_CALLBACK_STREAM_STARTED {
                 let h = unsafe { msg.Info.StreamStarted.hDestinationFile };
@@ -1133,12 +1301,22 @@ impl Job<'_> {
         if m.link {
             flags |= COPY_FILE_COPY_SYMLINK;
         }
-        let p = COPYFILE2_EXTENDED_PARAMETERS { dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32, dwCopyFlags: COPYFILE_FLAGS(flags.0), pfCancel: std::ptr::null_mut(), pProgressRoutine: Some(step), pvCallbackContext: &mut c as *mut _ as _ };
+        let p = COPYFILE2_EXTENDED_PARAMETERS {
+            dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
+            dwCopyFlags: COPYFILE_FLAGS(flags.0),
+            pfCancel: std::ptr::null_mut(),
+            pProgressRoutine: Some(step),
+            pvCallbackContext: &mut c as *mut _ as _,
+        };
         let r = unsafe { CopyFile2(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), Some(&p)) };
         *counted = c.counted;
         if let Err(e) = r {
             // What is there now is our own unfinished copy.
-            if c.ours && !taken(&e) && let Ok(d) = meta(dst) && !d.dir() {
+            if c.ours
+                && !taken(&e)
+                && let Ok(d) = meta(dst)
+                && !d.dir()
+            {
                 let _ = remove(dst, &d);
             }
             return Err(e);
@@ -1161,7 +1339,9 @@ impl Job<'_> {
         self.copy(src, &tmp, m, counted)?;
         keep_rights(dst, &tmp);
         let r = if self.live.stopped() { Err(err(1223)) } else { rename_over(&tmp, dst) };
-        if r.is_err() && let Ok(t) = meta(&tmp) {
+        if r.is_err()
+            && let Ok(t) = meta(&tmp)
+        {
             let _ = remove(&tmp, &t);
         }
         r.map(|_| true)
@@ -1173,7 +1353,10 @@ fn streams(p: &str) -> Vec<String> {
     let mut out = vec![];
     let mut d = WIN32_FIND_STREAM_DATA::default();
     unsafe {
-        let Ok(h) = FindFirstStreamW(PCWSTR(extended(p).as_ptr()), FindStreamInfoStandard, &mut d as *mut _ as _, None) else { return out };
+        let Ok(h) = FindFirstStreamW(PCWSTR(extended(p).as_ptr()), FindStreamInfoStandard, &mut d as *mut _ as _, None)
+        else {
+            return out;
+        };
         loop {
             let n = d.cStreamName.iter().position(|c| *c == 0).unwrap_or(d.cStreamName.len());
             let s = String::from_utf16_lossy(&d.cStreamName[..n]);
@@ -1201,9 +1384,23 @@ fn has_streams(dir: &str) -> bool {
 /// Give a copied folder the dates and attributes of the original.
 fn finish_folder(f: &Folder) {
     unsafe {
-        if let Ok(h) = CreateFileW(PCWSTR(extended(&f.dst).as_ptr()), FILE_WRITE_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None) {
+        if let Ok(h) = CreateFileW(
+            PCWSTR(extended(&f.dst).as_ptr()),
+            FILE_WRITE_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        ) {
             let a = f.m.attrs & 0x2007;
-            let i = FILE_BASIC_INFO { CreationTime: f.m.made, LastAccessTime: 0, LastWriteTime: f.m.time, ChangeTime: 0, FileAttributes: a | DIR };
+            let i = FILE_BASIC_INFO {
+                CreationTime: f.m.made,
+                LastAccessTime: 0,
+                LastWriteTime: f.m.time,
+                ChangeTime: 0,
+                FileAttributes: a | DIR,
+            };
             let _ = SetFileInformationByHandle(h, FileBasicInfo, &i as *const _ as _, size_of_val(&i) as u32);
             let _ = CloseHandle(h);
         }
@@ -1274,7 +1471,10 @@ fn for_windows(op: Op) -> Op {
             if can(std::slice::from_ref(&zip)) || std::fs::create_dir(long(&to)).is_err() {
                 return Op::Unzip { zip, to };
             }
-            let top: Vec<String> = archive::list(&zip, "").ok().flatten().map_or(vec![], |(_, v)| v.into_iter().map(|v| v.parse).collect());
+            let top: Vec<String> = archive::list(&zip, "")
+                .ok()
+                .flatten()
+                .map_or(vec![], |(_, v)| v.into_iter().map(|v| v.parse).collect());
             Op::Copy { items: pidls(&top), to }
         }
         op => op,
@@ -1296,10 +1496,15 @@ fn paths_of(op: &Op) -> Option<Do> {
     let path = |p: &Pidl| p.name(windows::Win32::UI::Shell::SIGDN_FILESYSPATH).filter(|s| !s.is_empty());
     let all = |v: &[Pidl]| v.iter().map(path).collect::<Option<Vec<_>>>();
     Some(match op {
-        Op::Copy { items, to } if !to.starts_with("::") => Do::Put { act: Act::Copy, items: all(items)?, to: to.clone() },
+        Op::Copy { items, to } if !to.starts_with("::") => {
+            Do::Put { act: Act::Copy, items: all(items)?, to: to.clone() }
+        }
         Op::Move { items, to } if !to.starts_with("::") => {
             let items = all(items)?;
-            if let [one] = &items[..] && special(one) && to_free(one, to) {
+            if let [one] = &items[..]
+                && special(one)
+                && to_free(one, to)
+            {
                 return None;
             }
             Do::Put { act: Act::Move, items, to: to.clone() }
@@ -1307,7 +1512,9 @@ fn paths_of(op: &Op) -> Option<Do> {
         Op::Delete { items, permanent } => Do::Delete { items: all(items)?, permanent: *permanent },
         Op::Rename(v) => {
             let v: Vec<(String, String)> = v.iter().map(|(p, n)| Some((path(p)?, n.clone()))).collect::<Option<_>>()?;
-            if v.iter().any(|(p, n)| is_root(p) || special(p) && split(p).is_some_and(|(d, _)| meta(&join(&d, n)).is_err())) {
+            if v.iter()
+                .any(|(p, n)| is_root(p) || special(p) && split(p).is_some_and(|(d, _)| meta(&join(&d, n)).is_err()))
+            {
                 return None;
             }
             Do::Rename(v)
@@ -1316,7 +1523,9 @@ fn paths_of(op: &Op) -> Option<Do> {
         Op::Undo(u) => Do::Undo(u.clone()),
         Op::Take { items, to, cut } => Do::Take { items: items.clone(), to: to.clone(), cut: *cut },
         Op::Unzip { zip, to } => Do::Unzip { zip: zip.clone(), to: to.clone() },
-        Op::Zip { zip, edit, ask, made } => Do::Zip { zip: zip.clone(), edit: edit.clone(), ask: ask.clone(), made: made.clone() },
+        Op::Zip { zip, edit, ask, made } => {
+            Do::Zip { zip: zip.clone(), edit: edit.clone(), ask: ask.clone(), made: made.clone() }
+        }
         _ => return None,
     })
 }
@@ -1330,7 +1539,10 @@ fn to_free(p: &str, to: &str) -> bool {
 
 fn count_of(v: &[String]) -> String {
     match v {
-        [one] => format!("\u{201C}{}\u{201D}", split(one).map_or(one.clone(), |x| if x.1.is_empty() { one.clone() } else { x.1 })),
+        [one] => format!(
+            "\u{201C}{}\u{201D}",
+            split(one).map_or(one.clone(), |x| if x.1.is_empty() { one.clone() } else { x.1 })
+        ),
         v => format!("{} items", v.len()),
     }
 }
@@ -1346,7 +1558,12 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
             let here = real(&to);
             let mut tasks = vec![];
             let from = items.first().and_then(|p| split(p)).map(|x| short(&x.0)).unwrap_or_default();
-            *live.head.lock().unwrap() = format!("{} {} from {from} to {}", if act == Act::Copy { "Copying" } else { "Moving" }, count_of(&items), short(&to));
+            *live.head.lock().unwrap() = format!(
+                "{} {} from {from} to {}",
+                if act == Act::Copy { "Copying" } else { "Moving" },
+                count_of(&items),
+                short(&to)
+            );
             if items.iter().any(|p| is_root(p)) {
                 act = Act::Copy; // a drive stays where it is
             }
@@ -1403,12 +1620,23 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
                 let Some((d, old)) = split(p) else { continue };
                 // A deleted file whose name changes can never be restored.
                 if shell::vital(p) || p.to_lowercase().contains(r":\$recycle.bin\") {
-                    ui.trouble(&Trouble { what: What::Vital, path: p.clone(), error: err(5), who: vec![], admin: false });
+                    ui.trouble(&Trouble {
+                        what: What::Vital,
+                        path: p.clone(),
+                        error: err(5),
+                        who: vec![],
+                        admin: false,
+                    });
                     continue;
                 }
                 let end = |s: &str| s.rfind('.').filter(|&i| i > 0).map(|i| s[i..].to_lowercase()).unwrap_or_default();
                 let (a, b) = (end(&old), end(n));
-                if v.len() == 1 && !a.is_empty() && a != b && meta(p).is_ok_and(|m| !m.dir()) && !ui.confirm(&Confirm::Ending(&a, &b)) {
+                if v.len() == 1
+                    && !a.is_empty()
+                    && a != b
+                    && meta(p).is_ok_and(|m| !m.dir())
+                    && !ui.confirm(&Confirm::Ending(&a, &b))
+                {
                     return OpDone { undo: vec![], created: vec![], error: Some(err(1223)) };
                 }
                 tasks.push(ask(p.clone(), join(&d, n), Names::Rename));
@@ -1431,10 +1659,13 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
                             let Some(Undo::MoveBack { at, dir, name }) = steps.next() else { break };
                             v.push((at, dir, name));
                         }
-                        let tasks = v.into_iter().map(|(at, dir, name)| {
-                            let _ = std::fs::create_dir_all(long(&dir));
-                            ask(at, join(&dir, &name), Names::Ask)
-                        }).collect();
+                        let tasks = v
+                            .into_iter()
+                            .map(|(at, dir, name)| {
+                                let _ = std::fs::create_dir_all(long(&dir));
+                                ask(at, join(&dir, &name), Names::Ask)
+                            })
+                            .collect();
                         run(Act::Move, tasks, ui, live, &out);
                     }
                     Undo::Remove { at } => {
@@ -1452,7 +1683,12 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
     let mut o = out.into_inner().unwrap();
     if !o.admin.is_empty() && !live.stopped() {
         *live.name.lock().unwrap() = "Waiting for the administrator part".into();
-        let made: Vec<String> = o.admin.iter().filter(|(a, t)| matches!(a, Act::Copy | Act::Move) && meta(&t.dst).is_err()).map(|(_, t)| t.dst.clone()).collect();
+        let made: Vec<String> = o
+            .admin
+            .iter()
+            .filter(|(a, t)| matches!(a, Act::Copy | Act::Move) && meta(&t.dst).is_err())
+            .map(|(_, t)| t.dst.clone())
+            .collect();
         let (all, undo) = ask_admin(&o.admin);
         if !all {
             o.error.get_or_insert(err(5));
@@ -1460,7 +1696,11 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
         // That program cannot know that what it moved out of our own folder was a copy.
         let stage = o.stage.as_ref().map(|s| s.to_lowercase());
         o.undo.extend(undo.into_iter().map(|u| match u {
-            Undo::MoveBack { at, dir, .. } if stage.as_ref().is_some_and(|s| dir.to_lowercase().starts_with(s.as_str())) => Undo::Remove { at },
+            Undo::MoveBack { at, dir, .. }
+                if stage.as_ref().is_some_and(|s| dir.to_lowercase().starts_with(s.as_str())) =>
+            {
+                Undo::Remove { at }
+            }
             u => u,
         }));
         o.created.extend(made.into_iter().filter(|p| meta(p).is_ok()));
@@ -1479,11 +1719,18 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
 
 /// Copy between zips, phones and folders.
 fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: &Mutex<Outcome>) {
-    *live.head.lock().unwrap() = format!("{} {} to {}", if cut { "Moving" } else { "Copying" }, count_of(&items), short(to));
+    *live.head.lock().unwrap() =
+        format!("{} {} to {}", if cut { "Moving" } else { "Copying" }, count_of(&items), short(to));
     let give_up = |path: &str, error: Error| {
         if !live.stopped() {
             // There is nothing to choose, only to know.
-            ui.trouble(&Trouble { what: What::Read, path: path.into(), error: error.clone(), who: vec![], admin: false });
+            ui.trouble(&Trouble {
+                what: What::Read,
+                path: path.into(),
+                error: error.clone(),
+                who: vec![],
+                admin: false,
+            });
         }
         out.lock().unwrap().error.get_or_insert(error);
     };
@@ -1525,12 +1772,23 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
                 return give_up(z, e);
             }
         }
-        tops = std::fs::read_dir(long(&stage)).into_iter().flatten().flatten().map(|e| join(&stage, &e.file_name().to_string_lossy())).collect();
+        tops = std::fs::read_dir(long(&stage))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| join(&stage, &e.file_name().to_string_lossy()))
+            .collect();
     }
     let mut near_gone = near.clone();
     let done = match &dest {
         None => {
-            let tasks = |v: &[String]| v.iter().filter_map(|p| Some(Task { src: p.clone(), dst: join(to, &split(p)?.1), names: Names::Ask, pick: None })).collect::<Vec<_>>();
+            let tasks = |v: &[String]| {
+                v.iter()
+                    .filter_map(|p| {
+                        Some(Task { src: p.clone(), dst: join(to, &split(p)?.1), names: Names::Ask, pick: None })
+                    })
+                    .collect::<Vec<_>>()
+            };
             run(Act::Move, tasks(&tops), ui, live, out);
             run(if cut { Act::Move } else { Act::Copy }, tasks(&near), ui, live, out);
             true
@@ -1571,7 +1829,8 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
     if dest.is_some() && !near_gone.is_empty() {
         let r = shell::recycle(&near_gone, &live.cancel, &|_| {});
         // It is in the zip, but the old one is still there too.
-        if let Some((p, e)) = r.failed.into_iter().next().or_else(|| r.refused.into_iter().next().map(|p| (p, err(50)))) {
+        if let Some((p, e)) = r.failed.into_iter().next().or_else(|| r.refused.into_iter().next().map(|p| (p, err(50))))
+        {
             ui.trouble(&Trouble { what: What::Delete, path: p, error: e.clone(), who: vec![], admin: false });
             out.lock().unwrap().error.get_or_insert(e);
         }
@@ -1580,7 +1839,13 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
 /// Names used at the top, and which sources were not, or not wholly, added.
 type Added = (Vec<String>, Vec<String>);
 /// Add files and folders to a zip. None when cancelled.
-fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &dyn Ui, live: &Live) -> Result<Option<Added>> {
+fn put_in<'a>(
+    zip: &str,
+    at: &str,
+    from: impl Iterator<Item = &'a String>,
+    ui: &dyn Ui,
+    live: &Live,
+) -> Result<Option<Added>> {
     let have = archive::names(zip)?;
     let base = if at.is_empty() { String::new() } else { format!("{at}/") };
     let mut edit = archive::Edit::default();
@@ -1589,7 +1854,10 @@ fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &
     let number = |n: &str, dir: bool, used: &HashSet<String>| {
         let (d, leaf) = n.rsplit_once('/').unwrap_or(("", n));
         let (stem, ext) = leaf.rfind('.').filter(|&p| p > 0 && !dir).map_or((leaf, ""), |p| leaf.split_at(p));
-        (2..).map(|i| format!("{d}{}{stem} ({i}){ext}", if d.is_empty() { "" } else { "/" })).find(|t| !have.contains_key(&t.to_lowercase()) && !used.contains(&t.to_lowercase())).unwrap()
+        (2..)
+            .map(|i| format!("{d}{}{stem} ({i}){ext}", if d.is_empty() { "" } else { "/" }))
+            .find(|t| !have.contains_key(&t.to_lowercase()) && !used.contains(&t.to_lowercase()))
+            .unwrap()
     };
     for p in from {
         if real(p).is_some_and(|a| real(zip).is_some_and(|z| z == a || z.starts_with(&format!("{a}\\")))) {
@@ -1667,11 +1935,25 @@ fn new_item(want: &str, file: bool, ui: &dyn Ui, out: &Mutex<Outcome>) {
             Err(e) if taken(&e) => n += 1,
             Err(error) => {
                 let admin = code(&error) == 5 && !elevated();
-                match ui.trouble(&Trouble { what: What::Create, path: p.clone(), error: error.clone(), who: vec![], admin }) {
+                match ui.trouble(&Trouble {
+                    what: What::Create,
+                    path: p.clone(),
+                    error: error.clone(),
+                    who: vec![],
+                    admin,
+                }) {
                     Answer::Retry => {}
                     Answer::Admin => {
                         // An empty source stands for "make a new one".
-                        o.admin.push((Act::Copy, Task { src: if file { "file" } else { "folder" }.into(), dst: p, names: Names::Ask, pick: None }));
+                        o.admin.push((
+                            Act::Copy,
+                            Task {
+                                src: if file { "file" } else { "folder" }.into(),
+                                dst: p,
+                                names: Names::Ask,
+                                pick: None,
+                            },
+                        ));
                         return;
                     }
                     _ => {
@@ -1688,7 +1970,9 @@ fn delete(items: Vec<String>, permanent: bool, ui: &dyn Ui, live: &Live, out: &M
     let (no, mut items): (Vec<String>, Vec<String>) = items.into_iter().partition(|p| is_root(p) || shell::vital(p));
     if let Some(p) = no.first() {
         out.lock().unwrap().error = Some(err(5));
-        if ui.trouble(&Trouble { what: What::Vital, path: p.clone(), error: err(5), who: vec![], admin: false }) == Answer::Cancel {
+        if ui.trouble(&Trouble { what: What::Vital, path: p.clone(), error: err(5), who: vec![], admin: false })
+            == Answer::Cancel
+        {
             live.cancel.store(true, Relaxed);
             return;
         }
@@ -1700,7 +1984,9 @@ fn delete(items: Vec<String>, permanent: bool, ui: &dyn Ui, live: &Live, out: &M
     let stop = || {
         live.cancel.store(true, Relaxed);
     };
-    let tasks = |v: Vec<String>| v.into_iter().map(|src| Task { src, dst: String::new(), names: Names::Ask, pick: None }).collect::<Vec<_>>();
+    let tasks = |v: Vec<String>| {
+        v.into_iter().map(|src| Task { src, dst: String::new(), names: Names::Ask, pick: None }).collect::<Vec<_>>()
+    };
     if permanent || items.iter().all(|p| bin_note(p).is_some()) {
         if !ui.confirm(&Confirm::Destroy(&items, Why::Asked)) {
             return stop();
@@ -1733,12 +2019,21 @@ fn delete(items: Vec<String>, permanent: bool, ui: &dyn Ui, live: &Live, out: &M
             let denied = code(&e) == 5;
             let who = if matches!(code(&e), 5 | 32) { users_of(&[&p]) } else { vec![] };
             let admin = denied && who.is_empty() && !elevated();
-            let a = if skip_all { Answer::Skip } else if admin && admin_all { Answer::Admin } else { ui.trouble(&Trouble { what: What::Delete, path: p.clone(), error: e.clone(), who, admin }) };
+            let a = if skip_all {
+                Answer::Skip
+            } else if admin && admin_all {
+                Answer::Admin
+            } else {
+                ui.trouble(&Trouble { what: What::Delete, path: p.clone(), error: e.clone(), who, admin })
+            };
             match a {
                 Answer::Retry => items.push(p),
                 Answer::Admin => {
                     admin_all = true;
-                    out.lock().unwrap().admin.push((Act::Recycle, Task { src: p, dst: String::new(), names: Names::Ask, pick: None }));
+                    out.lock()
+                        .unwrap()
+                        .admin
+                        .push((Act::Recycle, Task { src: p, dst: String::new(), names: Names::Ask, pick: None }));
                 }
                 a => {
                     skip_all |= a == Answer::SkipAll;
@@ -1800,7 +2095,15 @@ pub fn run_admin(exe: &str, args: &str) -> Option<u32> {
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::Shell::*;
     let (exe, args) = (engine::wide(exe), engine::wide(args));
-    let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: windows_core::w!("runas"), lpFile: PCWSTR(exe.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: 1, ..Default::default() };
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: windows_core::w!("runas"),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: 1,
+        ..Default::default()
+    };
     unsafe {
         if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
             return None;
@@ -1823,15 +2126,33 @@ fn ask_admin(v: &[(Act, Task)]) -> (bool, Vec<Undo>) {
     while !left.is_empty() {
         // A command line holds 32,767 characters.
         let mut size = 0;
-        let n = left.iter().take_while(|(_, t)| {
-            size += t.src.encode_utf16().count() + t.dst.encode_utf16().count() + 20;
-            size < 30_000
-        }).count().max(1);
+        let n = left
+            .iter()
+            .take_while(|(_, t)| {
+                size += t.src.encode_utf16().count() + t.dst.encode_utf16().count() + 20;
+                size < 30_000
+            })
+            .count()
+            .max(1);
         let args = helper_args(&left[..n]).iter().map(|a| format!(" \"{a}\"")).collect::<String>();
         left = &left[n..];
         let ear = Ear::new();
-        let (exe, args) = (engine::wide(&exe.to_string_lossy()), engine::wide(&format!("--files{}{args}", ear.as_ref().map_or(String::new(), |e| format!(" --say {}", e.name)))));
-        let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: windows_core::w!("runas"), lpFile: PCWSTR(exe.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: 1, ..Default::default() };
+        let (exe, args) = (
+            engine::wide(&exe.to_string_lossy()),
+            engine::wide(&format!(
+                "--files{}{args}",
+                ear.as_ref().map_or(String::new(), |e| format!(" --say {}", e.name))
+            )),
+        );
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: windows_core::w!("runas"),
+            lpFile: PCWSTR(exe.as_ptr()),
+            lpParameters: PCWSTR(args.as_ptr()),
+            nShow: 1,
+            ..Default::default()
+        };
         unsafe {
             if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
                 return (false, undo); // refused
@@ -1861,9 +2182,21 @@ impl Ear {
         use std::os::windows::io::{AsRawHandle, FromRawHandle};
         use windows::Win32::System::Pipes::*;
         static N: AtomicU64 = AtomicU64::new(0);
-        let seed = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), N.fetch_add(1, Relaxed));
+        let seed =
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), N.fetch_add(1, Relaxed));
         let name = format!("{EAR}{}-{seed:016x}", std::process::id());
-        let h = unsafe { CreateNamedPipeW(PCWSTR(engine::wide(&name).as_ptr()), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 1 << 16, 0, None) };
+        let h = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(engine::wide(&name).as_ptr()),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                0,
+                1 << 16,
+                0,
+                None,
+            )
+        };
         if h.is_invalid() {
             return None;
         }
@@ -1902,20 +2235,29 @@ fn say(name: &str, undo: &[Undo]) {
 }
 /// One step a line, its parts divided by zeros. Paths hold neither.
 fn pack(v: &[Undo]) -> Vec<u8> {
-    v.iter().map(|u| match u {
-        Undo::MoveBack { at, dir, name } => format!("m\0{at}\0{dir}\0{name}\n"),
-        Undo::Remove { at } => format!("r\0{at}\n"),
-    }).collect::<String>().into_bytes()
+    v.iter()
+        .map(|u| match u {
+            Undo::MoveBack { at, dir, name } => format!("m\0{at}\0{dir}\0{name}\n"),
+            Undo::Remove { at } => format!("r\0{at}\n"),
+        })
+        .collect::<String>()
+        .into_bytes()
 }
 fn unpack(b: &[u8]) -> Vec<Undo> {
     let whole = |p: &str| p.starts_with(r"\\") || p.as_bytes().get(1..3) == Some(b":\\");
     let line = |l: &str| match l.split('\0').collect::<Vec<_>>()[..] {
-        ["m", at, dir, name] if whole(at) && whole(dir) && !name.is_empty() && !name.contains(['\\', '/']) => Some(Undo::MoveBack { at: at.into(), dir: dir.into(), name: name.into() }),
+        ["m", at, dir, name] if whole(at) && whole(dir) && !name.is_empty() && !name.contains(['\\', '/']) => {
+            Some(Undo::MoveBack { at: at.into(), dir: dir.into(), name: name.into() })
+        }
         ["r", at] if whole(at) => Some(Undo::Remove { at: at.into() }),
         _ => None,
     };
     // Half a report could undo half a step, so it is all or nothing.
-    String::from_utf8(b.to_vec()).ok().filter(|s| s.is_empty() || s.ends_with('\n')).and_then(|s| s.lines().map(line).collect()).unwrap_or_default()
+    String::from_utf8(b.to_vec())
+        .ok()
+        .filter(|s| s.is_empty() || s.ends_with('\n'))
+        .and_then(|s| s.lines().map(line).collect())
+        .unwrap_or_default()
 }
 /// `--files`: what `ask_admin` started. True when all of it worked.
 pub fn run_alone(args: &[String]) -> bool {
@@ -1930,7 +2272,9 @@ pub fn run_alone(args: &[String]) -> bool {
             groups.push((l.0, vec![]));
             continue;
         }
-        let (Some((p, src)), Some(dst), Some(g)) = (a.split_once('|'), i.next(), groups.last_mut()) else { return false };
+        let (Some((p, src)), Some(dst), Some(g)) = (a.split_once('|'), i.next(), groups.last_mut()) else {
+            return false;
+        };
         let pick = match p.get(..1) {
             Some("r") => Some(Pick::Replace),
             Some("b") => Some(Pick::Both),
@@ -1953,7 +2297,8 @@ pub fn run_alone(args: &[String]) -> bool {
                 delete(tasks.into_iter().map(|t| t.src).collect(), false, ui, live, &out);
                 continue;
             }
-            let (new, tasks): (Vec<Task>, Vec<Task>) = tasks.into_iter().partition(|t| matches!(t.src.as_str(), "file" | "folder"));
+            let (new, tasks): (Vec<Task>, Vec<Task>) =
+                tasks.into_iter().partition(|t| matches!(t.src.as_str(), "file" | "folder"));
             for t in new {
                 new_item(&t.dst, t.src == "file", ui, &out);
             }

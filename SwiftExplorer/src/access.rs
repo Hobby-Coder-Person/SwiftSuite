@@ -54,7 +54,20 @@ pub struct Item {
 }
 impl Item {
     pub fn new(key: &str, parent: i32, role: Role, name: &str, at: R) -> Item {
-        Item { id: id(key), parent, role, name: name.into(), help: String::new(), at, on: true, focus: false, selected: None, open: None, place: None, sys: 0 }
+        Item {
+            id: id(key),
+            parent,
+            role,
+            name: name.into(),
+            help: String::new(),
+            at,
+            on: true,
+            focus: false,
+            selected: None,
+            open: None,
+            place: None,
+            sys: 0,
+        }
     }
 }
 pub fn id(key: &str) -> i32 {
@@ -88,9 +101,18 @@ fn calls() -> Option<(Return, HostOf, Raise)> {
     *C.get_or_init(|| unsafe {
         let m = LoadLibraryW(w!("uiautomationcore.dll")).ok()?;
         Some((
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, Return>(GetProcAddress(m, s!("UiaReturnRawElementProvider"))?),
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, HostOf>(GetProcAddress(m, s!("UiaHostProviderFromHwnd"))?),
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, Raise>(GetProcAddress(m, s!("UiaRaiseAutomationEvent"))?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Return>(GetProcAddress(
+                m,
+                s!("UiaReturnRawElementProvider"),
+            )?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, HostOf>(GetProcAddress(
+                m,
+                s!("UiaHostProviderFromHwnd"),
+            )?),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, Raise>(GetProcAddress(
+                m,
+                s!("UiaRaiseAutomationEvent"),
+            )?),
         ))
     })
 }
@@ -123,9 +145,19 @@ pub fn name_box(h: HWND, name: &str) {
             return;
         }
         let _ = SetPropW(h, NAMED, Some(HANDLE(1 as _)));
-        if let Ok(s) = windows::Win32::System::Com::CoCreateInstance::<_, IAccPropServices>(&CAccPropServices, None, windows::Win32::System::Com::CLSCTX_INPROC_SERVER) {
+        if let Ok(s) = windows::Win32::System::Com::CoCreateInstance::<_, IAccPropServices>(
+            &CAccPropServices,
+            None,
+            windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+        ) {
             let n = crate::engine::wide(name);
-            let _ = s.SetHwndPropStr(h, OBJID_CLIENT.0 as u32, CHILDID_SELF, Name_Property_GUID, windows_core::PCWSTR(n.as_ptr()));
+            let _ = s.SetHwndPropStr(
+                h,
+                OBJID_CLIENT.0 as u32,
+                CHILDID_SELF,
+                Name_Property_GUID,
+                windows_core::PCWSTR(n.as_ptr()),
+            );
         }
     }
 }
@@ -136,7 +168,8 @@ pub fn publish(h: HWND, name: &str, scale: f32, items: Vec<Item>) {
     let new = Arc::new(Window { name: name.into(), scale, items });
     let now = focus(&new);
     let old = all().lock().unwrap().insert(h.0 as isize, new);
-    if now.is_some() && old.is_none_or(|o| focus(&o) != now)
+    if now.is_some()
+        && old.is_none_or(|o| focus(&o) != now)
         && let (Some((id, _)), Some(c)) = (now, calls())
     {
         let h = h.0 as isize;
@@ -150,22 +183,42 @@ pub fn publish(h: HWND, name: &str, scale: f32, items: Vec<Item>) {
 /// text inside it, and the rest is plain text. `hits`: area, focused.
 pub fn from_text(texts: &[(R, String)], hits: &[(R, bool)], role: Role) -> Vec<Item> {
     let mut used = vec![false; texts.len()];
-    let mut out: Vec<Item> = hits.iter().enumerate().map(|(n, (q, focus))| {
-        let mut name = vec![];
-        for (i, (t, s)) in texts.iter().enumerate() {
-            if q.has(t.x + (t.w / 2.0).min(20.0), t.y + t.h / 2.0) {
-                used[i] = true;
-                name.push(s.as_str());
+    let mut out: Vec<Item> = hits
+        .iter()
+        .enumerate()
+        .map(|(n, (q, focus))| {
+            let mut name = vec![];
+            for (i, (t, s)) in texts.iter().enumerate() {
+                if q.has(t.x + (t.w / 2.0).min(20.0), t.y + t.h / 2.0) {
+                    used[i] = true;
+                    name.push(s.as_str());
+                }
             }
-        }
-        Item { focus: *focus, ..Item::new(&format!("h{n}"), 0, role, &name.join(" "), *q) }
-    }).filter(|i| !i.name.is_empty()).collect();
-    out.extend(texts.iter().enumerate().filter(|(i, _)| !used[*i]).map(|(i, (q, s))| Item::new(&format!("t{i}"), 0, Role::Text, s, *q)));
+            Item { focus: *focus, ..Item::new(&format!("h{n}"), 0, role, &name.join(" "), *q) }
+        })
+        .filter(|i| !i.name.is_empty())
+        .collect();
+    out.extend(
+        texts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !used[*i])
+            .map(|(i, (q, s))| Item::new(&format!("t{i}"), 0, Role::Text, s, *q)),
+    );
     out.sort_by(|a, b| (a.at.y, a.at.x).partial_cmp(&(b.at.y, b.at.x)).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
-#[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot, IInvokeProvider, ISelectionItemProvider, ISelectionProvider, IExpandCollapseProvider, IToggleProvider)]
+#[implement(
+    IRawElementProviderSimple,
+    IRawElementProviderFragment,
+    IRawElementProviderFragmentRoot,
+    IInvokeProvider,
+    ISelectionItemProvider,
+    ISelectionProvider,
+    IExpandCollapseProvider,
+    IToggleProvider
+)]
 struct El {
     h: isize,
     id: i32,
@@ -195,14 +248,19 @@ impl El {
         if !i.on {
             return Err(Error::from_hresult(windows_core::HRESULT(UIA_E_ELEMENTNOTENABLED as i32)));
         }
-        let (x, y) = (((i.at.x + (i.at.w / 2.0).min(60.0)) * w.scale) as i32, ((i.at.y + i.at.h / 2.0) * w.scale) as i32);
+        let (x, y) =
+            (((i.at.x + (i.at.w / 2.0).min(60.0)) * w.scale) as i32, ((i.at.y + i.at.h / 2.0) * w.scale) as i32);
         let at = LPARAM(((y as isize & 0xffff) << 16) | (x as isize & 0xffff));
         let keys = WPARAM(1 | if ctrl { 8 } else { 0 });
         unsafe {
             if i.sys != 0 {
                 return PostMessageW(Some(self.hwnd()), WM_SYSCOMMAND, WPARAM(i.sys as usize), LPARAM(0));
             }
-            for m in [WM_LBUTTONDOWN, WM_LBUTTONUP].into_iter().chain(if twice { vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP] } else { vec![] }) {
+            for m in [WM_LBUTTONDOWN, WM_LBUTTONUP].into_iter().chain(if twice {
+                vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP]
+            } else {
+                vec![]
+            }) {
                 PostMessageW(Some(self.hwnd()), m, keys, at)?;
             }
         }
@@ -220,7 +278,9 @@ impl IRawElementProviderSimple_Impl for El_Impl {
         }
         let i = self.item()?;
         let ok = match p {
-            UIA_InvokePatternId => matches!(i.role, Role::Button | Role::Item | Role::Heading | Role::MenuItem | Role::Node),
+            UIA_InvokePatternId => {
+                matches!(i.role, Role::Button | Role::Item | Role::Heading | Role::MenuItem | Role::Node)
+            }
             UIA_SelectionItemPatternId => i.selected.is_some(),
             UIA_SelectionPatternId => matches!(i.role, Role::List | Role::Tree | Role::TabBar),
             UIA_ExpandCollapsePatternId => i.open.is_some(),
@@ -253,7 +313,9 @@ impl IRawElementProviderSimple_Impl for El_Impl {
                 Role::Heading => UIA_HeaderItemControlTypeId,
                 Role::Check => UIA_CheckBoxControlTypeId,
                 Role::MenuItem => UIA_MenuItemControlTypeId,
-            }.0.into(),
+            }
+            .0
+            .into(),
             UIA_IsEnabledPropertyId => i.on.into(),
             UIA_IsKeyboardFocusablePropertyId => matches!(i.role, Role::Item | Role::List | Role::MenuItem).into(),
             UIA_HasKeyboardFocusPropertyId => i.focus.into(),
@@ -279,7 +341,7 @@ impl IRawElementProviderFragment_Impl for El_Impl {
         let of = |p: i32| w.items.iter().filter(move |i| i.parent == p).map(|i| i.id);
         let to = match d {
             NavigateDirection_FirstChild => of(self.id).next(),
-            NavigateDirection_LastChild => of(self.id).last(),
+            NavigateDirection_LastChild => of(self.id).next_back(),
             _ if self.id == 0 => None,
             _ => {
                 let up = self.item()?.parent;
@@ -336,7 +398,8 @@ impl IRawElementProviderFragmentRoot_Impl for El_Impl {
         }
         let (x, y) = (p.x as f32 / w.scale, p.y as f32 / w.scale);
         // The smallest thing there is the most exact answer.
-        let hit = w.items.iter().filter(|i| i.at.has(x, y)).min_by(|a, b| (a.at.w * a.at.h).total_cmp(&(b.at.w * b.at.h)));
+        let hit =
+            w.items.iter().filter(|i| i.at.has(x, y)).min_by(|a, b| (a.at.w * a.at.h).total_cmp(&(b.at.w * b.at.h)));
         Ok(self.other(hit.map_or(0, |i| i.id)).into())
     }
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
@@ -369,7 +432,8 @@ impl ISelectionItemProvider_Impl for El_Impl {
 impl ISelectionProvider_Impl for El_Impl {
     fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
         let w = self.window()?;
-        let v: Vec<i32> = w.items.iter().filter(|i| i.parent == self.id && i.selected == Some(true)).map(|i| i.id).collect();
+        let v: Vec<i32> =
+            w.items.iter().filter(|i| i.parent == self.id && i.selected == Some(true)).map(|i| i.id).collect();
         unsafe {
             let a = SafeArrayCreateVector(VT_UNKNOWN, 0, v.len() as u32);
             for (n, id) in v.into_iter().enumerate() {

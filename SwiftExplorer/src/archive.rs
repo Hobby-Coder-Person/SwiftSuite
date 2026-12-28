@@ -37,7 +37,10 @@ fn zips(p: &str) -> impl Iterator<Item = usize> + '_ {
 /// phone, or go into a zip, and the rest are files. Windows moves things off a
 /// phone, since that deletes them there.
 pub fn mine(names: &[String], to_zip: bool, cut: bool) -> bool {
-    !names.is_empty() && names.iter().all(|p| ours(p) || !p.starts_with("::") && p.contains('\\')) && (to_zip || names.iter().any(|p| ours(p))) && !(cut && names.iter().any(|p| on_device(p)))
+    !names.is_empty()
+        && names.iter().all(|p| ours(p) || !p.starts_with("::") && p.contains('\\'))
+        && (to_zip || names.iter().any(|p| ours(p)))
+        && !(cut && names.iter().any(|p| on_device(p)))
 }
 
 /// The zip file and the way inside it, with "/" between folders.
@@ -68,14 +71,18 @@ fn safe(s: &str) -> String {
     let t: String = s.chars().map(|c| if c < ' ' || "<>:\"|?*\\/".contains(c) { '_' } else { c }).collect();
     let t = t.trim_end_matches(['.', ' ']);
     let stem = t.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit();
     if t.is_empty() || device { format!("_{t}") } else { t.into() }
 }
 
 type Archive = ZipArchive<BufReader<File>>;
 fn read(zip: &str) -> Result<Archive> {
     let f = File::open(long(zip)).map_err(Error::from)?;
-    ZipArchive::new(BufReader::with_capacity(64 << 10, f)).map_err(|e| fail(format!("This zip file can't be read: {e}")))
+    ZipArchive::new(BufReader::with_capacity(64 << 10, f))
+        .map_err(|e| fail(format!("This zip file can't be read: {e}")))
 }
 
 /// A folder of a zip. None when `at` is a file in it.
@@ -106,7 +113,12 @@ pub fn list(zip: &str, at: &str) -> Result<Option<(Listing, Vec<VirtualItem>)>> 
         let dir = v.len() > here.len() + 1 || e.is_dir();
         let exact = v.len() == here.len() + 1;
         let time = if exact { e.last_modified().map_or(0, filetime) } else { 0 };
-        let new = Entry { attrs: if dir { ATTR_DIR } else { 0 }, size: if dir { 0 } else { e.size() }, modified: time, ..Default::default() };
+        let new = Entry {
+            attrs: if dir { ATTR_DIR } else { 0 },
+            size: if dir { 0 } else { e.size() },
+            modified: time,
+            ..Default::default()
+        };
         match seen.get(&name.to_lowercase()) {
             Some(&k) if exact || !dir => out[k].1 = Entry { attrs: new.attrs | out[k].1.attrs & ATTR_DIR, ..new },
             Some(_) => {}
@@ -121,19 +133,46 @@ pub fn list(zip: &str, at: &str) -> Result<Option<(Listing, Vec<VirtualItem>)>> 
     }
     let mut types: HashMap<String, String> = HashMap::new();
     let mut l = Listing::default();
-    let items = out.into_iter().map(|(name, e)| {
-        l.push(&name.encode_utf16().collect::<Vec<_>>(), e);
-        let ext = if e.is_dir() { "\\".into() } else { name.rfind('.').map(|p| name[p..].to_lowercase()).unwrap_or_default() };
-        let type_name = types.entry(ext.clone()).or_insert_with(|| shell::type_name(if e.is_dir() { "" } else { &ext }, e.is_dir())).clone();
-        VirtualItem { pidl: Pidl(std::ptr::null_mut()), parse: join(&base, &name), is_fs: false, folder: e.is_dir(), type_name, space: None, props: vec![], pinned: false }
-    }).collect();
+    let items = out
+        .into_iter()
+        .map(|(name, e)| {
+            l.push(&name.encode_utf16().collect::<Vec<_>>(), e);
+            let ext = if e.is_dir() {
+                "\\".into()
+            } else {
+                name.rfind('.').map(|p| name[p..].to_lowercase()).unwrap_or_default()
+            };
+            let type_name = types
+                .entry(ext.clone())
+                .or_insert_with(|| shell::type_name(if e.is_dir() { "" } else { &ext }, e.is_dir()))
+                .clone();
+            VirtualItem {
+                pidl: Pidl(std::ptr::null_mut()),
+                parse: join(&base, &name),
+                is_fs: false,
+                folder: e.is_dir(),
+                type_name,
+                space: None,
+                props: vec![],
+                pinned: false,
+            }
+        })
+        .collect();
     Ok(Some((l, items)))
 }
 
 /// Zips keep local time.
 fn filetime(t: zip::DateTime) -> i64 {
     use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
-    let l = SYSTEMTIME { wYear: t.year(), wMonth: t.month() as u16, wDay: t.day() as u16, wHour: t.hour() as u16, wMinute: t.minute() as u16, wSecond: t.second() as u16, ..Default::default() };
+    let l = SYSTEMTIME {
+        wYear: t.year(),
+        wMonth: t.month() as u16,
+        wDay: t.day() as u16,
+        wHour: t.hour() as u16,
+        wMinute: t.minute() as u16,
+        wSecond: t.second() as u16,
+        ..Default::default()
+    };
     let (mut u, mut f) = (SYSTEMTIME::default(), FILETIME::default());
     unsafe {
         if TzSpecificLocalTimeToSystemTime(None, &l, &mut u).is_err() || SystemTimeToFileTime(&u, &mut f).is_err() {
@@ -143,7 +182,19 @@ fn filetime(t: zip::DateTime) -> i64 {
     (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64
 }
 fn local(t: i64) -> zip::DateTime {
-    crate::info::local_time(t).and_then(|t| zip::DateTime::from_date_and_time(t.wYear, t.wMonth as u8, t.wDay as u8, t.wHour as u8, t.wMinute as u8, t.wSecond as u8).ok()).unwrap_or_default()
+    crate::info::local_time(t)
+        .and_then(|t| {
+            zip::DateTime::from_date_and_time(
+                t.wYear,
+                t.wMonth as u8,
+                t.wDay as u8,
+                t.wHour as u8,
+                t.wMinute as u8,
+                t.wSecond as u8,
+            )
+            .ok()
+        })
+        .unwrap_or_default()
 }
 
 /// How many leading parts of `v` name one of the wanted members.
@@ -204,7 +255,10 @@ pub fn extract(zip: &str, members: &[String], to: &str, lanes: usize, live: &Liv
             // Zips can hold names that Windows cannot tell apart.
             let last = &v[deep];
             let (stem, ext) = last.rfind('.').filter(|&p| p > 0).map_or((&last[..], ""), |p| last.split_at(p));
-            let t = (1..).map(|n| join(&p, &if n == 1 { last.clone() } else { format!("{stem} ({n}){ext}") })).find(|t| !used.contains(&t.to_lowercase()) && !made.contains(&t.to_lowercase())).unwrap();
+            let t = (1..)
+                .map(|n| join(&p, &if n == 1 { last.clone() } else { format!("{stem} ({n}){ext}") }))
+                .find(|t| !used.contains(&t.to_lowercase()) && !made.contains(&t.to_lowercase()))
+                .unwrap();
             used.insert(t.to_lowercase());
             total += e.size();
             pieces.push(Piece { index: i, to: t, time: e.last_modified().map_or(0, filetime) });
@@ -300,7 +354,11 @@ pub fn copy_of(path: &str, most: u64) -> Result<Option<String>> {
     }
     let z = read(&zip)?;
     let want = lower(&m);
-    let size: u64 = (0..z.len()).filter_map(|i| z.by_index_data(i).ok()).filter(|e| e.name().is_ok_and(|n| parts(&n).is_some_and(|v| wanted(&v, &want).is_some()))).map(|e| e.size()).sum();
+    let size: u64 = (0..z.len())
+        .filter_map(|i| z.by_index_data(i).ok())
+        .filter(|e| e.name().is_ok_and(|n| parts(&n).is_some_and(|v| wanted(&v, &want).is_some())))
+        .map(|e| e.size())
+        .sum();
     if size > most {
         return Err(fail("This file is too large to preview from inside a zip file."));
     }
@@ -371,7 +429,16 @@ pub fn edit(zip: &str, c: &Edit, live: &Live) -> Result<()> {
         }
         use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
         // Keeps the permissions and the marks of the old file.
-        unsafe { ReplaceFileW(PCWSTR(extended(zip).as_ptr()), PCWSTR(extended(&new).as_ptr()), PCWSTR::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }
+        unsafe {
+            ReplaceFileW(
+                PCWSTR(extended(zip).as_ptr()),
+                PCWSTR(extended(&new).as_ptr()),
+                PCWSTR::null(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                None,
+                None,
+            )
+        }
     });
     if r.is_err() {
         if meta(zip).is_ok() {
@@ -379,7 +446,9 @@ pub fn edit(zip: &str, c: &Edit, live: &Live) -> Result<()> {
         } else if meta(&new).is_ok() {
             // Windows took the old file away and then failed: this is the only
             // one left, and it is complete.
-            return std::fs::rename(long(&new), long(zip)).map_err(|_| fail(format!("The zip file could not get its name back. It is complete, and is now called {new}")));
+            return std::fs::rename(long(&new), long(zip)).map_err(|_| {
+                fail(format!("The zip file could not get its name back. It is complete, and is now called {new}"))
+            });
         }
     }
     r
@@ -422,13 +491,21 @@ fn rewrite(zip: &str, new: &str, c: &Edit, live: &Live) -> Result<()> {
             match to {
                 Some(t) => w.raw_copy_file_rename(e, t),
                 None => w.raw_copy_file(e),
-            }.map_err(fail)?;
+            }
+            .map_err(fail)?;
         }
         live.bytes.fetch_add(size, Relaxed);
         live.files.fetch_add(1, Relaxed);
     }
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i64 / 100 + 116_444_736_000_000_000);
-    let how = |time: i64, size: u64| SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).last_modified_time(local(time)).large_file(size >= u32::MAX as u64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i64 / 100 + 116_444_736_000_000_000);
+    let how = |time: i64, size: u64| {
+        SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(local(time))
+            .large_file(size >= u32::MAX as u64)
+    };
     if let Some(n) = &c.folder {
         w.add_directory(format!("{n}/"), how(now, 0)).map_err(fail)?;
     }
@@ -481,12 +558,17 @@ pub fn fetch(name: &str, to: &str, live: &Live) -> Result<()> {
             let s: IStream = unsafe { item.BindToHandler(None::<&IBindCtx>, &BHID_Stream) }?;
             let _ = unsafe { s.Seek(0, STREAM_SEEK_SET, None) };
             let mut got = 0;
-            pump(&mut |b| {
-                let mut n = 0;
-                unsafe { s.Read(b.as_mut_ptr() as _, b.len() as u32, Some(&mut n)) }.ok()?;
-                got += n as u64;
-                Ok(n as usize)
-            }, &f, &mut buf, live)?;
+            pump(
+                &mut |b| {
+                    let mut n = 0;
+                    unsafe { s.Read(b.as_mut_ptr() as _, b.len() as u32, Some(&mut n)) }.ok()?;
+                    got += n as u64;
+                    Ok(n as usize)
+                },
+                &f,
+                &mut buf,
+                live,
+            )?;
             // A device that was unplugged can look like the end of the file.
             if got < size { Err(err(1117)) } else { Ok(()) }
         }();
@@ -501,8 +583,8 @@ pub fn fetch(name: &str, to: &str, live: &Live) -> Result<()> {
     Ok(())
 }
 fn find(i: &IShellItem, to: &str, out: &mut Vec<(IShellItem, String, u64, i64)>, live: &Live) -> Result<()> {
-    use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
     use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_FileName, PKEY_Size};
+    use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
     if !live.go() {
         return Err(err(1223));
     }
@@ -510,12 +592,22 @@ fn find(i: &IShellItem, to: &str, out: &mut Vec<(IShellItem, String, u64, i64)>,
         let a = i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM).unwrap_or_default();
         let p: IShellItem2 = i.cast()?;
         // The shown name may lack its ending.
-        let name = p.GetString(&PKEY_FileName).map(shell::take).ok().filter(|n| !n.is_empty()).map_or_else(|| i.GetDisplayName(SIGDN_NORMALDISPLAY).map(shell::take), Ok)?;
+        let name = p
+            .GetString(&PKEY_FileName)
+            .map(shell::take)
+            .ok()
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| i.GetDisplayName(SIGDN_NORMALDISPLAY).map(shell::take), Ok)?;
         let mut path = join(to, &safe(&name));
         if std::fs::symlink_metadata(long(&path)).is_ok() || out.iter().any(|o| o.1.eq_ignore_ascii_case(&path)) {
             let s = safe(&name);
             let (stem, ext) = s.rfind('.').filter(|&p| p > 0).map_or((&s[..], ""), |p| s.split_at(p));
-            path = (2..).map(|n| join(to, &format!("{stem} ({n}){ext}"))).find(|t| std::fs::symlink_metadata(long(t)).is_err() && !out.iter().any(|o| o.1.eq_ignore_ascii_case(t))).unwrap();
+            path = (2..)
+                .map(|n| join(to, &format!("{stem} ({n}){ext}")))
+                .find(|t| {
+                    std::fs::symlink_metadata(long(t)).is_err() && !out.iter().any(|o| o.1.eq_ignore_ascii_case(t))
+                })
+                .unwrap();
         }
         if a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM) {
             std::fs::create_dir(long(&path)).map_err(Error::from)?;
@@ -530,7 +622,8 @@ fn find(i: &IShellItem, to: &str, out: &mut Vec<(IShellItem, String, u64, i64)>,
                 }
             }
         }
-        let time = p.GetFileTime(&PKEY_DateModified).map_or(0, |t| (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64);
+        let time =
+            p.GetFileTime(&PKEY_DateModified).map_or(0, |t| (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64);
         out.push((i.clone(), path, p.GetUInt64(&PKEY_Size).unwrap_or(0), time));
     }
     Ok(())
@@ -548,8 +641,18 @@ mod tests {
     fn sample(d: &str) -> String {
         let z = format!("{d}\\s.zip");
         let mut w = ZipWriter::new(File::create(&z).unwrap());
-        let o = SimpleFileOptions::default().last_modified_time(zip::DateTime::from_date_and_time(2020, 5, 6, 7, 8, 10).unwrap());
-        for (n, t) in [("a.txt", "alpha"), ("sub/b.txt", "beta"), ("sub/deep/c.txt", "gamma"), ("con.txt", "odd"), ("what?.txt", "odd too"), ("A.TXT", "other case"), ("../out.txt", "bad"), ("back\\slash.txt", "bs")] {
+        let o = SimpleFileOptions::default()
+            .last_modified_time(zip::DateTime::from_date_and_time(2020, 5, 6, 7, 8, 10).unwrap());
+        for (n, t) in [
+            ("a.txt", "alpha"),
+            ("sub/b.txt", "beta"),
+            ("sub/deep/c.txt", "gamma"),
+            ("con.txt", "odd"),
+            ("what?.txt", "odd too"),
+            ("A.TXT", "other case"),
+            ("../out.txt", "bad"),
+            ("back\\slash.txt", "bs"),
+        ] {
             w.start_file(n, o).unwrap();
             w.write_all(t.as_bytes()).unwrap();
         }
@@ -584,7 +687,8 @@ mod tests {
         let z = sample(&d);
         let names = |at: &str| {
             let (l, v) = list(&z, at).unwrap().unwrap();
-            let mut n: Vec<String> = (0..l.len()).map(|i| format!("{}{}", l.name(i), if v[i].folder { "/" } else { "" })).collect();
+            let mut n: Vec<String> =
+                (0..l.len()).map(|i| format!("{}{}", l.name(i), if v[i].folder { "/" } else { "" })).collect();
             n.sort();
             n
         };
@@ -596,16 +700,32 @@ mod tests {
         let t = format!("{d}\\t");
         std::fs::create_dir(&t).unwrap();
         extract(&z, &["sub".into(), "a.txt".into()], &t, 4, &Live::default()).unwrap();
-        assert_eq!(tree(&t), ["a (2).txt", "a.txt", "sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"].map(|s| if s == "a (2).txt" { "A (2).TXT".to_string() } else { s.to_string() }).into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        assert_eq!(
+            tree(&t),
+            ["a (2).txt", "a.txt", "sub", "sub/b.txt", "sub/deep", "sub/deep/c.txt"]
+                .map(|s| if s == "a (2).txt" { "A (2).TXT".to_string() } else { s.to_string() })
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
         assert!(crate::info::basic(&format!("{t}\\sub\\b.txt")).unwrap().blocked);
         let time = std::fs::metadata(format!("{t}\\a.txt")).unwrap().modified().unwrap();
-        assert_eq!(local(meta(&format!("{t}\\a.txt")).unwrap().time), zip::DateTime::from_date_and_time(2020, 5, 6, 7, 8, 10).unwrap(), "{time:?}");
+        assert_eq!(
+            local(meta(&format!("{t}\\a.txt")).unwrap().time),
+            zip::DateTime::from_date_and_time(2020, 5, 6, 7, 8, 10).unwrap(),
+            "{time:?}"
+        );
         // Everything: nothing lands outside, and odd names become possible ones.
         let u = format!("{d}\\u");
         std::fs::create_dir(&u).unwrap();
         extract(&z, &[String::new()], &u, 2, &Live::default()).unwrap();
         assert!(!std::path::Path::new(&format!("{d}\\out.txt")).exists());
-        assert!(tree(&u).contains(&"_con.txt".into()) && tree(&u).contains(&"what_.txt".into()) && tree(&u).contains(&"back/slash.txt".into()));
+        assert!(
+            tree(&u).contains(&"_con.txt".into())
+                && tree(&u).contains(&"what_.txt".into())
+                && tree(&u).contains(&"back/slash.txt".into())
+        );
         let one = copy_of(&format!("{z}\\sub\\deep\\c.txt"), 1000).unwrap().unwrap();
         assert_eq!(std::fs::read(&one).unwrap(), b"gamma");
         assert!(meta(&one).unwrap().attrs & 1 == 1 && copy_of(&format!("{z}\\a.txt"), 2).is_err());
@@ -618,9 +738,27 @@ mod tests {
         std::fs::create_dir(format!("{d}\\new")).unwrap();
         std::fs::write(format!("{d}\\new\\n.txt"), "n").unwrap();
         let live = Live::default();
-        edit(&z, &Edit { drop: vec!["sub/deep".into(), "../out.txt".into()], rename: vec![("sub".into(), "Sub 2".into())], add: vec![(format!("{d}\\new"), "sub 2/new".into())], folder: Some("made".into()), ..Default::default() }, &live).unwrap();
+        edit(
+            &z,
+            &Edit {
+                drop: vec!["sub/deep".into(), "../out.txt".into()],
+                rename: vec![("sub".into(), "Sub 2".into())],
+                add: vec![(format!("{d}\\new"), "sub 2/new".into())],
+                folder: Some("made".into()),
+                ..Default::default()
+            },
+            &live,
+        )
+        .unwrap();
         let n = names(&z).unwrap();
-        assert!(n.contains_key("sub 2/b.txt") && n.contains_key("sub 2/new/n.txt") && n["made"].0 && n.contains_key("a.txt") && !n.contains_key("sub/b.txt") && !n.keys().any(|k| k.contains("deep")));
+        assert!(
+            n.contains_key("sub 2/b.txt")
+                && n.contains_key("sub 2/new/n.txt")
+                && n["made"].0
+                && n.contains_key("a.txt")
+                && !n.contains_key("sub/b.txt")
+                && !n.keys().any(|k| k.contains("deep"))
+        );
         let mut a = read(&z).unwrap();
         assert_eq!(a.comment(), b"hello");
         let mut s = String::new();
@@ -656,14 +794,20 @@ mod tests {
         let z = sample(&d);
         let v: Vec<String> = ["a.txt", "sub"].iter().map(|n| join(&z, n)).collect();
         let p: Vec<Pidl> = v.iter().map(|p| Pidl::parse(p).unwrap()).collect();
-        let o: windows::Win32::System::Com::IDataObject = unsafe { shell::array_of(&p).unwrap().BindToHandler(None::<&IBindCtx>, &BHID_DataObject) }.unwrap();
+        let o: windows::Win32::System::Com::IDataObject =
+            unsafe { shell::array_of(&p).unwrap().BindToHandler(None::<&IBindCtx>, &BHID_DataObject) }.unwrap();
         let got = shell::names_of(&o);
         assert!(got.len() == 2 && v.iter().all(|x| got.iter().any(|g| g.eq_ignore_ascii_case(x))), "{got:?}");
         assert!(shell::files_of(&o).is_empty() && mine(&got, false, true) && mine(&got, true, false));
         let phone = vec![r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\?\usb#x\a.jpg".to_string()];
         assert!(mine(&phone, false, false) && !mine(&phone, false, true));
         let file = vec![r"C:\a.txt".to_string()];
-        assert!(!mine(&file, false, false) && mine(&file, true, false) && !mine(&["::{x}".into()], true, false) && !mine(&[], true, false));
+        assert!(
+            !mine(&file, false, false)
+                && mine(&file, true, false)
+                && !mine(&["::{x}".into()], true, false)
+                && !mine(&[], true, false)
+        );
         drop((o, p));
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -674,10 +818,15 @@ mod tests {
         assert!(can(&z, &["sub".into()]));
         // Say in the list of contents that sub/b.txt is packed with LZMA.
         let mut b = std::fs::read(&z).unwrap();
-        let at = (0..b.len()).filter(|&i| b[i..].starts_with(b"PK\x01\x02")).find(|&i| b[i + 46..].starts_with(b"sub/b.txt")).unwrap();
+        let at = (0..b.len())
+            .filter(|&i| b[i..].starts_with(b"PK\x01\x02"))
+            .find(|&i| b[i + 46..].starts_with(b"sub/b.txt"))
+            .unwrap();
         b[at + 10] = 14;
         std::fs::write(&z, b).unwrap();
-        assert!(!can(&z, &["sub".into()]) && !can(&z, &[String::new()]) && can(&z, &["a.txt".into(), "sub/deep".into()]));
+        assert!(
+            !can(&z, &["sub".into()]) && !can(&z, &[String::new()]) && can(&z, &["a.txt".into(), "sub/deep".into()])
+        );
         assert!(copy_of(&format!("{z}\\sub\\b.txt"), 99).unwrap().is_none());
         std::fs::remove_dir_all(d).unwrap();
     }

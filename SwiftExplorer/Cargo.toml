@@ -2,7 +2,10 @@
 name = "swiftexplorer"
 version = "0.1.0"
 edition = "2024"
-description = "A fast, native file explorer for Windows"
+description = "A fast, native file manager for Windows 11 that can stand in for File Explorer"
+repository = "https://github.com/Hobby-Coder-Person/SwiftExplorer"
+readme = "README.md"
+publish = false
 
 [lib]
 name = "swiftexplorer"
@@ -24,14 +27,79 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 [dependencies.windows]
 version = "0.101.0"
 features = [
-  "Data_Json", "Data_Pdf", "Foundation", "Storage", "Storage_Streams", "System_UserProfile", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Media_MediaFoundation", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_WinRT", "Win32_Devices_Enumeration_Pnp", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",
-  "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
-  "Win32_NetworkManagement_WNet", "Win32_NetworkManagement_WindowsFirewall", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_EnhancedStorage", "Win32_Graphics_Imaging", "Win32_Storage_CloudFilters", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_Marshal", "Win32_System_Com_StructuredStorage",
-  "Win32_System_CorrelationVector", "Win32_System_DataExchange", "Win32_System_Environment", "Win32_System_StationsAndDesktops", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory",
-  "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Ioctl", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Time",
-  "Win32_System_Variant", "Win32_System_WindowsProgramming", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+  "Data_Json",
+  "Data_Pdf",
+  "Foundation",
+  "Storage",
+  "Storage_Streams",
+  "System_UserProfile",
+  "Win32_Devices_Enumeration_Pnp",
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
+  "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_WNet",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_Storage_CloudFilters",
+  "Win32_Storage_EnhancedStorage",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_Marshal",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_CorrelationVector",
+  "Win32_System_DataExchange",
+  "Win32_System_Environment",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Pipes",
+  "Win32_System_Power",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_RestartManager",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_System_WindowsProgramming",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
 ]
+
+[lints.clippy]
+# Readable as they are; the suggested forms say no more.
+chunks_exact_to_as_chunks = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+single_range_in_vec_init = "allow"
+manual_checked_ops = "allow"
 
 [profile.release]
 opt-level = 3

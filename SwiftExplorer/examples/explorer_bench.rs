@@ -12,7 +12,21 @@ use windows_core::w;
 fn main() {
     shell::com_init();
     unsafe {
-        let h = CreateWindowExW(WS_EX_NOACTIVATE, w!("STATIC"), w!("Explorer view"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, 60, 60, 1280, 800, None, None, None, None).unwrap();
+        let h = CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("Explorer view"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            60,
+            60,
+            1280,
+            800,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         let b: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER).unwrap();
         let fs = FOLDERSETTINGS { ViewMode: FVM_DETAILS.0 as u32, fFlags: 0 };
@@ -32,9 +46,17 @@ fn main() {
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
                 }
-                got = b.GetCurrentView::<IFolderView>().ok().filter(|v| {
-                    v.GetFolder::<IShellItem>().ok().and_then(|f| f.GetDisplayName(SIGDN_FILESYSPATH).ok()).is_some_and(|n| shell::take(n).eq_ignore_ascii_case(&path))
-                }).and_then(|v| v.ItemCount(SVGIO_ALLVIEW).ok()).unwrap_or(-1);
+                got = b
+                    .GetCurrentView::<IFolderView>()
+                    .ok()
+                    .filter(|v| {
+                        v.GetFolder::<IShellItem>()
+                            .ok()
+                            .and_then(|f| f.GetDisplayName(SIGDN_FILESYSPATH).ok())
+                            .is_some_and(|n| shell::take(n).eq_ignore_ascii_case(&path))
+                    })
+                    .and_then(|v| v.ItemCount(SVGIO_ALLVIEW).ok())
+                    .unwrap_or(-1);
                 if got >= want || start.elapsed() > Duration::from_secs(10) {
                     break;
                 }

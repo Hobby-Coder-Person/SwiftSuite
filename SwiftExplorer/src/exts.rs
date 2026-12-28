@@ -19,9 +19,39 @@ const FIRST: u32 = 1;
 
 /// Entries the app has itself, or that only open a stock Explorer window.
 const OURS: &[&str] = &[
-    "open", "opennewwindow", "opennewtab", "opennewprocess", "explore", "cut", "copy", "paste", "pastelink", "delete", "rename", "link", "properties", "copyaspath",
-    "openas", "openwith", "runas", "windows.modernshare", "windows.share", "pintohome", "unpinfromhome", "pintohomefile", "refresh", "undo", "redo",
-    "previousversions", "find", "opencontaining", "windows.cliptoarchive", "extract", "wiki", "windows.compressto", "setdesktopwallpaper",
+    "open",
+    "opennewwindow",
+    "opennewtab",
+    "opennewprocess",
+    "explore",
+    "cut",
+    "copy",
+    "paste",
+    "pastelink",
+    "delete",
+    "rename",
+    "link",
+    "properties",
+    "copyaspath",
+    "openas",
+    "openwith",
+    "runas",
+    "windows.modernshare",
+    "windows.share",
+    "pintohome",
+    "unpinfromhome",
+    "pintohomefile",
+    "refresh",
+    "undo",
+    "redo",
+    "previousversions",
+    "find",
+    "opencontaining",
+    "windows.cliptoarchive",
+    "extract",
+    "wiki",
+    "windows.compressto",
+    "setdesktopwallpaper",
 ];
 
 pub enum Target {
@@ -83,7 +113,10 @@ impl Host {
                     let (rows, kind) = m.sub(sub);
                     let r = match kind {
                         Dup::New => {
-                            templates = rows.iter().filter_map(|r| if let Kind::Ext(id) = r.kind { Some(id) } else { None }).collect();
+                            templates = rows
+                                .iter()
+                                .filter_map(|r| if let Kind::Ext(id) = r.kind { Some(id) } else { None })
+                                .collect();
                             say(Reply::New(rows));
                             Reply::Hide(n)
                         }
@@ -103,11 +136,23 @@ impl Host {
                     Ok(Req::Run(id)) => {
                         let new = templates.contains(&id);
                         let before = if new { names(&dir) } else { Default::default() };
-                        let r = m.as_ref().map_err(|e| e.clone()).and_then(|m| shell::invoke(&m.cm, owner, id - FIRST, (!dir.is_empty()).then_some(&dir)));
+                        let r = m
+                            .as_ref()
+                            .map_err(|e| e.clone())
+                            .and_then(|m| shell::invoke(&m.cm, owner, id - FIRST, (!dir.is_empty()).then_some(&dir)));
                         // A new file is selected with its name ready to edit.
-                        let made: Vec<String> = if new { names(&dir).difference(&before).map(|n| shell::join(&dir, n)).collect() } else { vec![] };
+                        let made: Vec<String> = if new {
+                            names(&dir).difference(&before).map(|n| shell::join(&dir, n)).collect()
+                        } else {
+                            vec![]
+                        };
                         let undo = made.iter().map(|at| shell::Undo::Remove { at: at.clone() }).collect();
-                        tx.send(Msg::OpDone { rename: made.len() == 1, done: OpDone { undo, created: made, error: r.err() }, kind: OpKind::Do, dir: dir.clone() });
+                        tx.send(Msg::OpDone {
+                            rename: made.len() == 1,
+                            done: OpDone { undo, created: made, error: r.err() },
+                            kind: OpKind::Do,
+                            dir: dir.clone(),
+                        });
                     }
                     Ok(Req::App(i)) => {
                         let Target::Items(p) = &target else { break };
@@ -132,11 +177,18 @@ impl Host {
 }
 
 fn finish(tx: &Tx, r: Result<()>, dir: &str) {
-    tx.send(Msg::OpDone { done: OpDone { undo: vec![], created: vec![], error: r.err() }, kind: OpKind::Do, rename: false, dir: dir.into() });
+    tx.send(Msg::OpDone {
+        done: OpDone { undo: vec![], created: vec![], error: r.err() },
+        kind: OpKind::Do,
+        rename: false,
+        dir: dir.into(),
+    });
 }
 
 fn names(dir: &str) -> std::collections::HashSet<String> {
-    crate::engine::list_dir(dir, &Default::default(), |_| true).map(|l| (0..l.len()).map(|i| l.name(i)).collect()).unwrap_or_default()
+    crate::engine::list_dir(dir, &Default::default(), |_| true)
+        .map(|l| (0..l.len()).map(|i| l.name(i)).collect())
+        .unwrap_or_default()
 }
 
 fn pump() {
@@ -196,14 +248,18 @@ impl Loaded {
     fn new(owner: HWND, t: &Target, extended: bool) -> Result<Loaded> {
         unsafe {
             let (cm, flags): (IContextMenu, u32) = match t {
-                Target::Items(p) => (shell::array_of(p)?.BindToHandler(None::<&IBindCtx>, &BHID_SFUIObject)?, CMF_EXPLORE | CMF_CANRENAME | CMF_ITEMMENU),
+                Target::Items(p) => (
+                    shell::array_of(p)?.BindToHandler(None::<&IBindCtx>, &BHID_SFUIObject)?,
+                    CMF_EXPLORE | CMF_CANRENAME | CMF_ITEMMENU,
+                ),
                 Target::Folder(p) => {
                     let sf: IShellFolder = p.item()?.BindToHandler(None::<&IBindCtx>, &BHID_SFObject)?;
                     (sf.CreateViewObject(owner)?, CMF_EXPLORE | CMF_NODEFAULT)
                 }
             };
             let m = Loaded { cm, menu: CreatePopupMenu()? };
-            m.cm.QueryContextMenu(m.menu, 0, FIRST, 0x7fff, flags | if extended { CMF_EXTENDEDVERBS } else { 0 }).ok()?;
+            m.cm.QueryContextMenu(m.menu, 0, FIRST, 0x7fff, flags | if extended { CMF_EXTENDEDVERBS } else { 0 })
+                .ok()?;
             Ok(m)
         }
     }
@@ -254,7 +310,12 @@ impl Loaded {
         let (mut rows, mut subs) = (Vec::<Row>::new(), vec![]);
         for (r, id, sub) in self.read(self.menu) {
             let sep = matches!(r.kind, Kind::Sep);
-            if sep && rows.last().is_none_or(|l| matches!(l.kind, Kind::Sep)) || !sep && sub.is_none() && { let v = self.verb(id); OURS.contains(&v.as_str()) || folder && v == "removefromhome" } {
+            if sep && rows.last().is_none_or(|l| matches!(l.kind, Kind::Sep))
+                || !sep && sub.is_none() && {
+                    let v = self.verb(id);
+                    OURS.contains(&v.as_str()) || folder && v == "removefromhome"
+                }
+            {
                 continue;
             }
             if let Some(s) = sub {
@@ -326,7 +387,13 @@ fn app_row(i: usize, h: &IAssocHandler) -> Row {
     unsafe {
         let mut r = Row::new(&h.GetUIName().map(shell::take).unwrap_or_default().replace('&', "&&"), Kind::App(i));
         // For desktop programs the name is the program file, which has the icon.
-        r.image = h.GetName().ok().map(shell::take).filter(|p| p.contains('\\')).and_then(|p| shell::item_from_path(&p).ok()).and_then(|i| shell::image(&i, 32, false, false));
+        r.image = h
+            .GetName()
+            .ok()
+            .map(shell::take)
+            .filter(|p| p.contains('\\'))
+            .and_then(|p| shell::item_from_path(&p).ok())
+            .and_then(|i| shell::image(&i, 32, false, false));
         r
     }
 }

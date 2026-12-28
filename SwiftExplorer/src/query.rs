@@ -23,10 +23,16 @@ pub struct Query {
 }
 
 const KINDS: &[(&[&str], &str)] = &[
-    (&["picture", "pictures", "pic", "image", "images", "photo", "photos"], "jpg jpeg jpe jfif png gif bmp dib tif tiff webp heic heif avif ico svg psd raw cr2 cr3 nef arw dng orf rw2 raf jxl jxr wdp"),
+    (
+        &["picture", "pictures", "pic", "image", "images", "photo", "photos"],
+        "jpg jpeg jpe jfif png gif bmp dib tif tiff webp heic heif avif ico svg psd raw cr2 cr3 nef arw dng orf rw2 raf jxl jxr wdp",
+    ),
     (&["video", "videos", "movie", "movies"], "mp4 m4v mkv avi mov wmv webm mpg mpeg m2ts mts ts 3gp flv ogv vob"),
     (&["music", "audio", "song", "songs"], "mp3 flac wav wma m4a aac ogg opus aiff aif alac mid midi ape"),
-    (&["document", "documents", "docs", "doc"], "doc docx docm odt rtf txt md pdf xls xlsx xlsm ods csv ppt pptx pptm odp epub xps one tex log"),
+    (
+        &["document", "documents", "docs", "doc"],
+        "doc docx docm odt rtf txt md pdf xls xlsx xlsm ods csv ppt pptx pptm odp epub xps one tex log",
+    ),
     (&["program", "programs"], "exe msi com bat cmd ps1 msix appx scr"),
     (&["archive", "archives"], "zip 7z rar tar gz tgz bz2 xz zst cab iso"),
     (&["link", "links", "shortcut"], "lnk url"),
@@ -59,10 +65,19 @@ impl Query {
     /// no sense: with OR, NOT, wildcards, or nothing but filters.
     pub fn words(&self) -> Option<Vec<String>> {
         let [all] = &self.any[..] else { return None };
-        let v: Vec<String> = all.iter().filter_map(|(not, t)| match t {
-            Test::Name(n) => Some((!not && n.len() > 1 && !n.iter().any(|c| matches!(c, '*' | '?')) && n.iter().any(|c| c.is_alphanumeric())).then(|| n.iter().collect())),
-            _ => None,
-        }).collect::<Option<_>>()?;
+        let v: Vec<String> = all
+            .iter()
+            .filter_map(|(not, t)| match t {
+                Test::Name(n) => Some(
+                    (!not
+                        && n.len() > 1
+                        && !n.iter().any(|c| matches!(c, '*' | '?'))
+                        && n.iter().any(|c| c.is_alphanumeric()))
+                    .then(|| n.iter().collect()),
+                ),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
         (!v.is_empty() && !self.reads_files()).then_some(v)
     }
     /// All filters hold, but not every word is in the name.
@@ -76,21 +91,28 @@ impl Query {
     }
     /// `low` is the name in lower case. `path` is asked only for content.
     pub fn hit(&self, low: &[char], e: &Entry, path: &dyn Fn() -> String) -> bool {
-        self.any.is_empty() || self.any.iter().any(|all| {
-            // Look inside files last.
-            let quick = |t: &(bool, Test)| !matches!(t.1, Test::Content(_));
-            all.iter().filter(|t| quick(t)).chain(all.iter().filter(|t| !quick(t))).all(|(not, t)| *not != holds(t, low, e, path))
-        })
+        self.any.is_empty()
+            || self.any.iter().any(|all| {
+                // Look inside files last.
+                let quick = |t: &(bool, Test)| !matches!(t.1, Test::Content(_));
+                all.iter()
+                    .filter(|t| quick(t))
+                    .chain(all.iter().filter(|t| !quick(t)))
+                    .all(|(not, t)| *not != holds(t, low, e, path))
+            })
     }
 }
 
 fn holds(t: &Test, low: &[char], e: &Entry, path: &dyn Fn() -> String) -> bool {
     match t {
         Test::Name(p) => matches(p, low),
-        Test::Ext(v) => !e.is_dir() && low.iter().rposition(|c| *c == '.').is_some_and(|i| {
-            let x = &low[i + 1..];
-            v.iter().any(|v| v.chars().eq(x.iter().copied()))
-        }),
+        Test::Ext(v) => {
+            !e.is_dir()
+                && low.iter().rposition(|c| *c == '.').is_some_and(|i| {
+                    let x = &low[i + 1..];
+                    v.iter().any(|v| v.chars().eq(x.iter().copied()))
+                })
+        }
         Test::Folder => e.is_dir(),
         Test::Size(a, b) => !e.is_dir() && (*a..=*b).contains(&e.size),
         Test::Modified(a, b) => (*a..*b).contains(&e.modified),
@@ -200,7 +222,12 @@ fn test(w: &str) -> Test {
     let low = w.to_lowercase();
     let plain = || Test::Name(low.chars().collect());
     let Some((k, v)) = low.split_once(':').filter(|x| !x.1.is_empty()) else { return plain() };
-    let list = |s: &str| s.split([';', ',', ' ']).filter(|x| !x.is_empty()).map(|x| x.trim_start_matches(['*', '.']).to_string()).collect::<Vec<_>>();
+    let list = |s: &str| {
+        s.split([';', ',', ' '])
+            .filter(|x| !x.is_empty())
+            .map(|x| x.trim_start_matches(['*', '.']).to_string())
+            .collect::<Vec<_>>()
+    };
     match k {
         "name" | "filename" => Test::Name(v.chars().collect()),
         "ext" | "extension" | "fileext" | "fileextension" => Test::Ext(list(v)),
@@ -229,7 +256,14 @@ fn size(v: &str) -> Option<(u64, u64)> {
         _ => {
             let one = |s: &str| -> Option<u64> {
                 let n = s.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-                let unit = match &s[n.len()..] { "" | "b" | "bytes" => 1.0, "k" | "kb" => 1024.0, "m" | "mb" => 1048576.0, "g" | "gb" => 1073741824.0, "t" | "tb" => 1099511627776.0, _ => return None };
+                let unit = match &s[n.len()..] {
+                    "" | "b" | "bytes" => 1.0,
+                    "k" | "kb" => 1024.0,
+                    "m" | "mb" => 1048576.0,
+                    "g" | "gb" => 1073741824.0,
+                    "t" | "tb" => 1099511627776.0,
+                    _ => return None,
+                };
                 Some((n.replace(',', "").parse::<f64>().ok()? * unit) as u64)
             };
             if let Some((a, b)) = v.split_once("..") {
@@ -295,19 +329,34 @@ fn date(v: &str) -> Option<(i64, i64)> {
         "thisweek" => (week, week + 7),
         "lastweek" => (week - 7, week),
         "thismonth" => (day(y, m, 1), next(y, m)),
-        "lastmonth" => if m == 1 { (day(y - 1, 12, 1), day(y, 1, 1)) } else { (day(y, m - 1, 1), day(y, m, 1)) },
+        "lastmonth" => {
+            if m == 1 {
+                (day(y - 1, 12, 1), day(y, 1, 1))
+            } else {
+                (day(y, m - 1, 1), day(y, m, 1))
+            }
+        }
         "thisyear" => (day(y, 1, 1), day(y + 1, 1, 1)),
         "lastyear" => (day(y - 1, 1, 1), day(y, 1, 1)),
         _ => {
             // 2024, 2024-03, 2024-03-15, or the day first or last as Windows has it.
             let one = |s: &str| -> Option<(i64, i64)> {
                 let n: Vec<i64> = s.split(['-', '/', '.']).map(|x| x.parse().ok()).collect::<Option<_>>()?;
-                let ok = |y: i64, m: i64, d: i64| ((1601..9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && day(y, m, d) < next(y, m)).then(|| (day(y, m, d), day(y, m, d) + 1));
+                let ok = |y: i64, m: i64, d: i64| {
+                    ((1601..9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && day(y, m, d) < next(y, m))
+                        .then(|| (day(y, m, d), day(y, m, d) + 1))
+                };
                 match n[..] {
                     [y] if (1601..9999).contains(&y) => Some((day(y, 1, 1), day(y + 1, 1, 1))),
                     [y, m] if y > 31 && (1..=12).contains(&m) => Some((day(y, m, 1), next(y, m))),
                     [y, m, d] if y > 31 => ok(y, m, d),
-                    [a, b, y] => if day_first() { ok(y, b, a).or_else(|| ok(y, a, b)) } else { ok(y, a, b).or_else(|| ok(y, b, a)) },
+                    [a, b, y] => {
+                        if day_first() {
+                            ok(y, b, a).or_else(|| ok(y, a, b))
+                        } else {
+                            ok(y, a, b).or_else(|| ok(y, b, a))
+                        }
+                    }
                     _ => None,
                 }
             };
@@ -347,10 +396,43 @@ mod tests {
     fn filters_as_explorer_has_them() {
         let e = Entry { size: 5 << 20, modified: now_filetime(), ..Default::default() };
         let dir = Entry { attrs: engine::ATTR_DIR, ..Default::default() };
-        for q in ["", "holiday", "HOL 2024", "holiday OR x", "ext:jpg", "ext:.png;jpg", "kind:picture", "kind:=x OR kind:pics OR kind:photo", "size:medium", "size:>1mb", "size:4mb..6mb", "date:today", "date:thisweek", "modified:>2020", "*.jpg", "NOT dog", "-dog", "\"day 2024\"", "holiday kind:picture size:<1gb"] {
+        for q in [
+            "",
+            "holiday",
+            "HOL 2024",
+            "holiday OR x",
+            "ext:jpg",
+            "ext:.png;jpg",
+            "kind:picture",
+            "kind:=x OR kind:pics OR kind:photo",
+            "size:medium",
+            "size:>1mb",
+            "size:4mb..6mb",
+            "date:today",
+            "date:thisweek",
+            "modified:>2020",
+            "*.jpg",
+            "NOT dog",
+            "-dog",
+            "\"day 2024\"",
+            "holiday kind:picture size:<1gb",
+        ] {
             assert!(hit(q, "Holiday 2024.jpg", e), "{q}");
         }
-        for q in ["holiday dog", "ext:png", "kind:music", "size:large", "size:<1mb", "date:yesterday", "date:2001", "-holiday", "\"2024 holiday\"", "*.png", "kind:folder", "created:today"] {
+        for q in [
+            "holiday dog",
+            "ext:png",
+            "kind:music",
+            "size:large",
+            "size:<1mb",
+            "date:yesterday",
+            "date:2001",
+            "-holiday",
+            "\"2024 holiday\"",
+            "*.png",
+            "kind:folder",
+            "created:today",
+        ] {
             assert!(!hit(q, "Holiday 2024.jpg", e), "{q}");
         }
         assert!(hit("kind:folder", "x", dir) && !hit("size:empty", "x", dir));
@@ -363,14 +445,22 @@ mod tests {
         assert_eq!(with("cat size:large", "size", "tiny"), "cat size:tiny");
         assert_eq!(with("cat size:large", "size", "large"), "cat");
         assert_eq!(with("\"my cat\"", "date", "this week"), "\"my cat\" date:\"this week\"");
-        assert!(has("cat date:\"this week\"", "date", "this week") && !has("cat date:today", "date", "this week") && !has("cat", "size", "tiny"));
+        assert!(
+            has("cat date:\"this week\"", "date", "this week")
+                && !has("cat date:today", "date", "this week")
+                && !has("cat", "size", "tiny")
+        );
         assert_eq!(inside_out("black cat kind:docs"), "content:\"black cat\" kind:docs");
         assert_eq!(inside_out("content:\"black cat\" kind:docs"), "black cat kind:docs");
         assert_eq!(Query::new("black cat kind:docs").words(), Some(vec!["black".into(), "cat".into()]));
         assert!(["*.txt", "a OR b", "NOT cat", "size:tiny", "x"].iter().all(|q| Query::new(q).words().is_none()));
         let (q, e) = (Query::new("cat ext:txt"), Entry::default());
         let low = |s: &str| s.chars().collect::<Vec<_>>();
-        assert!(q.only_inside(&low("a.txt"), &e) && !q.only_inside(&low("cat.txt"), &e) && !q.only_inside(&low("a.png"), &e));
+        assert!(
+            q.only_inside(&low("a.txt"), &e)
+                && !q.only_inside(&low("cat.txt"), &e)
+                && !q.only_inside(&low("a.png"), &e)
+        );
     }
     #[test]
     fn dates_and_days() {
@@ -390,10 +480,13 @@ mod tests {
         let mut long = vec![b'a'; (1 << 18) - 3];
         long.extend(b"Needle here"); // across the edge between two reads
         std::fs::write(d.join("a.txt"), long).unwrap();
-        std::fs::write(d.join("b.txt"), "xNEEDLE".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+        std::fs::write(d.join("b.txt"), "xNEEDLE".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+            .unwrap();
         std::fs::write(d.join("c.txt"), "nothing").unwrap();
         let got = std::sync::Mutex::new(vec![]);
-        engine::search(d.to_str().unwrap(), "content:needle", false, &Default::default(), &|l| got.lock().unwrap().extend((0..l.len()).map(|i| l.name(i))));
+        engine::search(d.to_str().unwrap(), "content:needle", false, &Default::default(), &|l| {
+            got.lock().unwrap().extend((0..l.len()).map(|i| l.name(i)))
+        });
         std::fs::remove_dir_all(&d).unwrap();
         let mut got = got.into_inner().unwrap();
         got.sort();

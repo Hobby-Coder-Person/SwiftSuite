@@ -22,9 +22,14 @@ fn best(n: usize, mut f: impl FnMut() -> usize) -> (f64, usize) {
 
 fn shell_way(dir: &str) -> usize {
     unsafe {
-        let sf: IShellFolder = shell::Pidl::parse(dir).unwrap().item().unwrap().BindToHandler(None::<&IBindCtx>, &BHID_SFObject).unwrap();
+        let sf: IShellFolder =
+            shell::Pidl::parse(dir).unwrap().item().unwrap().BindToHandler(None::<&IBindCtx>, &BHID_SFObject).unwrap();
         let mut en = None;
-        let _ = sf.EnumObjects(HWND::default(), (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_INCLUDESUPERHIDDEN.0) as u32, &mut en);
+        let _ = sf.EnumObjects(
+            HWND::default(),
+            (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_INCLUDESUPERHIDDEN.0) as u32,
+            &mut en,
+        );
         let en: IEnumIDList = en.unwrap();
         let mut v: Vec<*mut ITEMIDLIST> = Vec::new();
         loop {
@@ -51,11 +56,22 @@ fn main() {
         let d = std::env::temp_dir().join(format!("swx_bench_{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         for i in 0..20000 {
-            std::fs::write(d.join(format!("report {} final ({}).{}", i * 7919 % 20000, i % 13, ["txt", "jpg", "docx", "rs"][i % 4])), b"").unwrap();
+            std::fs::write(
+                d.join(format!(
+                    "report {} final ({}).{}",
+                    i * 7919 % 20000,
+                    i % 13,
+                    ["txt", "jpg", "docx", "rs"][i % 4]
+                )),
+                b"",
+            )
+            .unwrap();
         }
         d
     });
-    let dir = arg.unwrap_or_else(|| made.as_ref().unwrap().canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_string());
+    let dir = arg.unwrap_or_else(|| {
+        made.as_ref().unwrap().canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_string()
+    });
     let no = AtomicBool::new(false);
     let (list, n) = best(5, || list_dir(&dir, &no, |_| true).unwrap().len());
     let l = list_dir(&dir, &no, |_| true).unwrap();
@@ -65,10 +81,16 @@ fn main() {
         i.len()
     });
     let (sh, m) = best(3, || shell_way(&dir));
-    println!("{n} items: list {list:.1} ms + sort {srt:.1} ms = {:.1} ms; shell objects ({m}) {sh:.1} ms; {:.1}x faster", list + srt, sh / (list + srt));
+    println!(
+        "{n} items: list {list:.1} ms + sort {srt:.1} ms = {:.1} ms; shell objects ({m}) {sh:.1} ms; {:.1}x faster",
+        list + srt,
+        sh / (list + srt)
+    );
     let hits = AtomicUsize::new(0);
     let t = Instant::now();
-    search(&dir, "*.txt", true, &no, &|h| { hits.fetch_add(h.len(), Relaxed); });
+    search(&dir, "*.txt", true, &no, &|h| {
+        hits.fetch_add(h.len(), Relaxed);
+    });
     println!("recursive search *.txt: {} hits in {:.0} ms", hits.load(Relaxed), t.elapsed().as_secs_f64() * 1000.0);
     if let Some(d) = made {
         std::fs::remove_dir_all(d).unwrap();

@@ -72,18 +72,34 @@ impl Asker {
     }
 }
 fn card(head: &str, s: &Side, note: &str) -> Card {
-    let cloud = std::fs::symlink_metadata(crate::files::long(&s.path)).is_ok_and(|m| std::os::windows::fs::MetadataExt::file_attributes(&m) & crate::cloud::ATTR_RECALL_ON_DATA != 0);
+    let cloud = std::fs::symlink_metadata(crate::files::long(&s.path))
+        .is_ok_and(|m| std::os::windows::fs::MetadataExt::file_attributes(&m) & crate::cloud::ATTR_RECALL_ON_DATA != 0);
     let item = shell::item_from_path(&s.path).ok();
-    let image = item.as_ref().and_then(|i| shell::image(i, 96, true, cloud).or_else(|| shell::image(i, 96, false, false)));
+    let image =
+        item.as_ref().and_then(|i| shell::image(i, 96, true, cloud).or_else(|| shell::image(i, 96, false, false)));
     let size = if s.dir { "Folder".into() } else { format_bytes(s.size) };
-    Card { head: head.into(), name: split(&s.path).map_or(s.path.clone(), |x| x.1), lines: vec![format!("{size}   {}", format_time(s.time)), note.into()], image }
+    Card {
+        head: head.into(),
+        name: split(&s.path).map_or(s.path.clone(), |x| x.1),
+        lines: vec![format!("{size}   {}", format_time(s.time)), note.into()],
+        image,
+    }
 }
 fn name_of(p: &str) -> String {
     split(p).map(|x| x.1).filter(|s| !s.is_empty()).unwrap_or_else(|| p.into())
 }
 fn one_card(p: &str) -> Card {
     let m = meta(p).ok();
-    let mut c = card("", &Side { path: p.into(), size: m.map_or(0, |m| m.size), time: m.map_or(0, |m| m.time), dir: m.is_some_and(|m| m.dir()) }, "");
+    let mut c = card(
+        "",
+        &Side {
+            path: p.into(),
+            size: m.map_or(0, |m| m.size),
+            time: m.map_or(0, |m| m.time),
+            dir: m.is_some_and(|m| m.dir()),
+        },
+        "",
+    );
     if let Some(o) = crate::files::bin_origin(p) {
         c.name = name_of(&o);
     }
@@ -121,7 +137,13 @@ impl Ui for Asker {
             let place = split(&b.path).map(|x| name_of(&x.0)).unwrap_or_default();
             self.put(Dialog {
                 title: format!("\u{201C}{}\u{201D} already exists in {place}", name_of(&b.path)),
-                text: if same { "Both have the same size and date.".into() } else if !c.can_replace { "It can't be replaced. You can keep both; the new one gets a number.".into() } else { String::new() },
+                text: if same {
+                    "Both have the same size and date.".into()
+                } else if !c.can_replace {
+                    "It can't be replaced. You can keep both; the new one gets a number.".into()
+                } else {
+                    String::new()
+                },
                 cards: vec![card("Coming in", a, &notes.0.join(", ")), card("Already there", b, &notes.1.join(", "))],
                 buttons,
                 ..Default::default()
@@ -135,7 +157,8 @@ impl Ui for Asker {
                 ..Default::default()
             })
         };
-        let all = |p| Some(v.iter().map(|c| if p == Pick::Replace && !c.can_replace { Pick::Skip } else { p }).collect());
+        let all =
+            |p| Some(v.iter().map(|c| if p == Pick::Replace && !c.can_replace { Pick::Skip } else { p }).collect());
         match r.button {
             1 => all(Pick::Replace),
             2 => all(Pick::Both),
@@ -194,18 +217,74 @@ impl Ui for Asker {
     }
 
     fn confirm(&self, c: &Confirm) -> bool {
-        let what = |v: &[String]| if let [p] = v { if meta(p).is_ok_and(|m| m.dir()) { "this folder and everything in it".to_string() } else if crate::archive::looks(p) && meta(p).is_err() { "this item from the zip file".into() } else { "this file".into() } } else { format!("these {} items", num(v.len() as u64)) };
+        let what = |v: &[String]| {
+            if let [p] = v {
+                if meta(p).is_ok_and(|m| m.dir()) {
+                    "this folder and everything in it".to_string()
+                } else if crate::archive::looks(p) && meta(p).is_err() {
+                    "this item from the zip file".into()
+                } else {
+                    "this file".into()
+                }
+            } else {
+                format!("these {} items", num(v.len() as u64))
+            }
+        };
         let cards = |v: &[String]| if let [p] = v { vec![one_card(p)] } else { vec![] };
-        let list = |v: &[String]| if v.len() < 2 { String::new() } else { v.iter().take(4).map(|p| crate::files::bin_origin(p).map_or_else(|| name_of(p), |o| name_of(&o))).collect::<Vec<_>>().join(", ") + if v.len() > 4 { "\u{2026}" } else { "" } };
+        let list = |v: &[String]| {
+            if v.len() < 2 {
+                String::new()
+            } else {
+                v.iter()
+                    .take(4)
+                    .map(|p| crate::files::bin_origin(p).map_or_else(|| name_of(p), |o| name_of(&o)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    + if v.len() > 4 { "\u{2026}" } else { "" }
+            }
+        };
         let d = match c {
-            Confirm::Recycle(v) => Dialog { title: format!("Move {} to the Recycle Bin?", what(v)), text: list(v), cards: cards(v), buttons: vec![("Delete", 1), ("Cancel", 0)], ..Default::default() },
+            Confirm::Recycle(v) => Dialog {
+                title: format!("Move {} to the Recycle Bin?", what(v)),
+                text: list(v),
+                cards: cards(v),
+                buttons: vec![("Delete", 1), ("Cancel", 0)],
+                ..Default::default()
+            },
             Confirm::Destroy(v, why) => {
                 let l = list(v);
-                let note = if *why == Why::NoBin { "The Recycle Bin can't take this: it is too big, its path is too long, or this drive has no bin. This can't be undone." } else { "This can't be undone." };
-                Dialog { title: format!("Permanently delete {}?", what(v)), text: if l.is_empty() { note.into() } else { format!("{l}\n{note}") }, cards: cards(v), buttons: vec![("Delete permanently", 1), ("Cancel", 0)], ..Default::default() }
+                let note = if *why == Why::NoBin {
+                    "The Recycle Bin can't take this: it is too big, its path is too long, or this drive has no bin. This can't be undone."
+                } else {
+                    "This can't be undone."
+                };
+                Dialog {
+                    title: format!("Permanently delete {}?", what(v)),
+                    text: if l.is_empty() { note.into() } else { format!("{l}\n{note}") },
+                    cards: cards(v),
+                    buttons: vec![("Delete permanently", 1), ("Cancel", 0)],
+                    ..Default::default()
+                }
             }
-            Confirm::Extras(p) => Dialog { title: "Move without the extra information?".into(), text: format!("\u{201C}{}\u{201D} has extra information stored with it that the other drive can't keep. This applies to everything in this move that has some.", name_of(p)), cards: vec![one_card(p)], buttons: vec![("Move anyway", 1), ("Leave those here", 0)], ..Default::default() },
-            Confirm::Ending(a, b) => Dialog { title: "Change the file type?".into(), text: format!("The name now ends in {} instead of {a}. The file may no longer open.", if b.is_empty() { "nothing" } else { b }), buttons: vec![("Change", 1), ("Cancel", 0)], ..Default::default() },
+            Confirm::Extras(p) => Dialog {
+                title: "Move without the extra information?".into(),
+                text: format!(
+                    "\u{201C}{}\u{201D} has extra information stored with it that the other drive can't keep. This applies to everything in this move that has some.",
+                    name_of(p)
+                ),
+                cards: vec![one_card(p)],
+                buttons: vec![("Move anyway", 1), ("Leave those here", 0)],
+                ..Default::default()
+            },
+            Confirm::Ending(a, b) => Dialog {
+                title: "Change the file type?".into(),
+                text: format!(
+                    "The name now ends in {} instead of {a}. The file may no longer open.",
+                    if b.is_empty() { "nothing" } else { b }
+                ),
+                buttons: vec![("Change", 1), ("Cancel", 0)],
+                ..Default::default()
+            },
         };
         self.put(d).button == 1
     }
@@ -249,7 +328,9 @@ pub fn run(look: Look, f: impl FnOnce(&Asker, &Live) -> OpDone + Send + 'static)
         Ok(()) => {
             unsafe {
                 let mut m = MSG::default();
-                while WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.done.is_none() && !w.dead)) && GetMessageW(&mut m, None, 0, 0).as_bool() {
+                while WIN.with(|w| w.borrow().as_ref().is_some_and(|w| w.done.is_none() && !w.dead))
+                    && GetMessageW(&mut m, None, 0, 0).as_bool()
+                {
                     DispatchMessageW(&m);
                 }
             }
@@ -321,17 +402,34 @@ fn time_left(s: f64) -> String {
     match s as u64 {
         0..=4 => "a few seconds".into(),
         s @ 5..=59 => format!("about {} seconds", s.div_ceil(5) * 5),
-        s @ 60..=89 => { let _ = s; "about a minute".into() }
+        s @ 60..=89 => {
+            let _ = s;
+            "about a minute".into()
+        }
         s @ 90..=3599 => format!("about {} minutes", (s + 30) / 60),
         s => format!("about {} h {} min", s / 3600, s % 3600 / 60),
     }
 }
 
 impl Win {
-    fn open(look: Look, live: Arc<Live>, rx: Receiver<Event>, dlg: Option<(Dialog, SyncSender<Reply>)>) -> Result<(), Receiver<Event>> {
+    fn open(
+        look: Look,
+        live: Arc<Live>,
+        rx: Receiver<Event>,
+        dlg: Option<(Dialog, SyncSender<Reply>)>,
+    ) -> Result<(), Receiver<Event>> {
         unsafe {
             let inst = GetModuleHandleW(None).unwrap_or_default();
-            let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: crate::shell::app_icon(false), hIconSm: crate::shell::app_icon(true), lpszClassName: w!("SwiftJob"), ..Default::default() };
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc),
+                hInstance: inst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hIcon: crate::shell::app_icon(false),
+                hIconSm: crate::shell::app_icon(true),
+                lpszClassName: w!("SwiftJob"),
+                ..Default::default()
+            };
             RegisterClassExW(&wc);
             let main = HWND(look.owner as _);
             let there = look.owner != 0 && IsWindow(Some(main)).as_bool();
@@ -340,7 +438,22 @@ impl Win {
             let owner = (there && dlg.is_some()).then_some(main);
             let Ok(mut g) = Gfx::new() else { return Err(rx) };
             g.scale = dpi as f32 / 96.0;
-            let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SwiftJob"), w!("SwiftExplorer"), WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0, 0, 100, 100, owner, None, Some(inst.into()), None) else { return Err(rx) };
+            let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("SwiftJob"),
+                w!("SwiftExplorer"),
+                WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                0,
+                0,
+                100,
+                100,
+                owner,
+                None,
+                Some(inst.into()),
+                None,
+            ) else {
+                return Err(rx);
+            };
             let d = windows_core::BOOL(look.theme.dark as i32);
             let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &d as *const _ as _, 4);
             let mut q = RECT { left: 100, top: 100, right: 1100, bottom: 800 };
@@ -350,10 +463,38 @@ impl Win {
                 q = mi.rcWork;
             }
             let mut w = Win {
-                hwnd, s: g.scale, g, theme: look.theme, live, rx, dlg: None, done: None, dead: false, hits: vec![], hover: None, focus: 0, tick: false, picks: vec![], scroll: 0.0, bmps: vec![],
-                show_at: Some(Instant::now()), last: (Instant::now(), 0), speeds: vec![], speed: 0.0, bar: CoCreateInstance(&TaskbarList, None, CLSCTX_ALL).ok(), height: 0.0,
+                hwnd,
+                s: g.scale,
+                g,
+                theme: look.theme,
+                live,
+                rx,
+                dlg: None,
+                done: None,
+                dead: false,
+                hits: vec![],
+                hover: None,
+                focus: 0,
+                tick: false,
+                picks: vec![],
+                scroll: 0.0,
+                bmps: vec![],
+                show_at: Some(Instant::now()),
+                last: (Instant::now(), 0),
+                speeds: vec![],
+                speed: 0.0,
+                bar: CoCreateInstance(&TaskbarList, None, CLSCTX_ALL).ok(),
+                height: 0.0,
             };
-            let _ = SetWindowPos(hwnd, None, (q.left + q.right) / 2, (q.top + q.bottom) / 2, 0, 0, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                (q.left + q.right) / 2,
+                (q.top + q.bottom) / 2,
+                0,
+                0,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+            );
             match dlg {
                 Some((d, r)) => w.take(d, r),
                 None => w.fit(),
@@ -378,7 +519,11 @@ impl Win {
         if self.dlg.as_ref().is_some_and(|d| !d.0.rows.is_empty()) { 640.0 } else { 480.0 }
     }
     fn text_height(&self, s: &str, wide: f32, line: f32, f: F) -> f32 {
-        if s.is_empty() { 0.0 } else { s.split('\n').map(|l| (self.g.measure(l, f) * 1.04 / wide).ceil().max(1.0)).sum::<f32>() * line }
+        if s.is_empty() {
+            0.0
+        } else {
+            s.split('\n').map(|l| (self.g.measure(l, f) * 1.04 / wide).ceil().max(1.0)).sum::<f32>() * line
+        }
     }
     fn list_height(d: &Dialog) -> f32 {
         (d.rows.len() as f32 * ROW).min(ROW * 7.0)
@@ -403,7 +548,13 @@ impl Win {
         unsafe {
             let dpi = (self.s * 96.0) as u32;
             let mut q = RECT { left: 0, top: 0, right: (self.width() * self.s) as i32, bottom: (h * self.s) as i32 };
-            let _ = AdjustWindowRectExForDpi(&mut q, WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE(0), dpi);
+            let _ = AdjustWindowRectExForDpi(
+                &mut q,
+                WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                false,
+                WINDOW_EX_STYLE(0),
+                dpi,
+            );
             let (cw, ch) = (q.right - q.left, q.bottom - q.top);
             let mut o = RECT::default();
             let _ = GetWindowRect(self.hwnd, &mut o);
@@ -411,7 +562,15 @@ impl Win {
             let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTONEAREST), &mut mi);
             let a = mi.rcWork;
-            let _ = SetWindowPos(self.hwnd, None, (cx - cw / 2).clamp(a.left, (a.right - cw).max(a.left)), (cy - ch / 2).clamp(a.top, (a.bottom - ch).max(a.top)), cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                None,
+                (cx - cw / 2).clamp(a.left, (a.right - cw).max(a.left)),
+                (cy - ch / 2).clamp(a.top, (a.bottom - ch).max(a.top)),
+                cw,
+                ch,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let title = match &self.dlg {
                 Some(_) => "SwiftExplorer".to_string(),
                 None => self.percent().map_or("Working\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0)),
@@ -437,22 +596,26 @@ impl Win {
     }
     fn click(&mut self, h: H) {
         match h {
-            H::Button(i) => if let Some(b) = self.buttons().get(i) {
-                self.answer(b.1);
-            },
+            H::Button(i) => {
+                if let Some(b) = self.buttons().get(i) {
+                    self.answer(b.1);
+                }
+            }
             H::Tick => self.tick = !self.tick,
             H::Pause => {
                 self.live.paused.fetch_xor(true, Relaxed);
                 self.last = (Instant::now(), self.live.bytes.load(Relaxed));
             }
             H::Stop => self.live.cancel.store(true, Relaxed),
-            H::Row(i, p) => if let Some((d, _)) = &self.dlg {
-                if self.picks.is_empty() {
-                    self.picks = vec![Pick::Skip; d.rows.len()];
-                    self.focus = 0;
+            H::Row(i, p) => {
+                if let Some((d, _)) = &self.dlg {
+                    if self.picks.is_empty() {
+                        self.picks = vec![Pick::Skip; d.rows.len()];
+                        self.focus = 0;
+                    }
+                    self.picks[i] = p;
                 }
-                self.picks[i] = p;
-            },
+            }
         }
     }
 
@@ -473,7 +636,11 @@ impl Win {
             return;
         }
         let l = &self.live;
-        let n = if l.all_bytes.load(Relaxed) > 0 || !l.counted.load(Relaxed) { l.bytes.load(Relaxed) } else { l.files.load(Relaxed) };
+        let n = if l.all_bytes.load(Relaxed) > 0 || !l.counted.load(Relaxed) {
+            l.bytes.load(Relaxed)
+        } else {
+            l.files.load(Relaxed)
+        };
         let v = n.saturating_sub(self.last.1) as f64 / dt;
         self.last = (Instant::now(), n);
         self.speed = if self.speeds.is_empty() { v } else { self.speed * 0.85 + v * 0.15 };
@@ -485,11 +652,18 @@ impl Win {
         self.fit_title();
     }
     fn fit_title(&self) {
-        let t = if self.live.paused.load(Relaxed) { "Paused".into() } else { self.percent().map_or("Working\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0)) };
+        let t = if self.live.paused.load(Relaxed) {
+            "Paused".into()
+        } else {
+            self.percent().map_or("Working\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0))
+        };
         unsafe {
             let _ = SetWindowTextW(self.hwnd, PCWSTR(wide(&t).as_ptr()));
             if let Some(b) = &self.bar {
-                let _ = b.SetProgressState(self.hwnd, if self.live.paused.load(Relaxed) { TBPF_PAUSED } else { TBPF_NORMAL });
+                let _ = b.SetProgressState(
+                    self.hwnd,
+                    if self.live.paused.load(Relaxed) { TBPF_PAUSED } else { TBPF_NORMAL },
+                );
                 let _ = b.SetProgressValue(self.hwnd, (self.percent().unwrap_or(0.0) * 1000.0) as u64, 1000);
             }
         }
@@ -510,7 +684,18 @@ impl Win {
             self.g.frame(q.inset(-3.0, -3.0), 6.0, t.text, 1.0);
         }
         let bright = (t.accent >> 16 & 255) * 3 + (t.accent >> 8 & 255) * 6 + (t.accent & 255) > 1500;
-        self.g.text(label, q, F::Center, if !main { t.text } else if bright { 0xff000000 } else { 0xffffffff });
+        self.g.text(
+            label,
+            q,
+            F::Center,
+            if !main {
+                t.text
+            } else if bright {
+                0xff000000
+            } else {
+                0xffffffff
+            },
+        );
         self.hits.push((q, h));
     }
     fn paint(&mut self) {
@@ -537,7 +722,8 @@ impl Win {
         self.g.end();
         if crate::access::on() {
             use crate::access::{Role, from_text, publish};
-            let hits: Vec<(R, bool)> = self.hits.iter().map(|h| (h.0, matches!(h.1, H::Button(i) if i == self.focus))).collect();
+            let hits: Vec<(R, bool)> =
+                self.hits.iter().map(|h| (h.0, matches!(h.1, H::Button(i) if i == self.focus))).collect();
             let v = from_text(&self.g.said.borrow(), &hits, Role::Button);
             publish(self.hwnd, "SwiftExplorer", self.s, v);
         }
@@ -601,10 +787,16 @@ impl Win {
                     _ if c.src.size == c.dst.size => "same size and date",
                     _ => "same date",
                 };
-                let size = if c.src.size == c.dst.size { format_bytes(c.src.size) } else { format!("{} \u{2192} {}", format_bytes(c.dst.size), format_bytes(c.src.size)) };
+                let size = if c.src.size == c.dst.size {
+                    format_bytes(c.src.size)
+                } else {
+                    format!("{} \u{2192} {}", format_bytes(c.dst.size), format_bytes(c.src.size))
+                };
                 self.g.text(&format!("{size}, {newer}"), r(32.0, ry + 22.0, 330.0, 17.0), F::SmallLeft, t.sub);
                 let mut x = w - 20.0 - 236.0;
-                for (label, p, bw) in [("Replace", Pick::Replace, 74.0), ("Keep both", Pick::Both, 84.0), ("Skip", Pick::Skip, 62.0)] {
+                for (label, p, bw) in
+                    [("Replace", Pick::Replace, 74.0), ("Keep both", Pick::Both, 84.0), ("Skip", Pick::Skip, 62.0)]
+                {
                     let q = r(x, ry + 9.0, bw - 4.0, 26.0);
                     x += bw;
                     if p == Pick::Replace && !c.can_replace {
@@ -664,7 +856,13 @@ impl Win {
         let stopping = l.stopped();
         self.g.text(&l.head.lock().unwrap(), r(20.0, 14.0, w - 40.0, 20.0), F::Left, t.sub);
         let p = self.percent();
-        let head = if stopping { "Stopping\u{2026}".into() } else if paused { "Paused".into() } else { p.map_or("Counting\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0)) };
+        let head = if stopping {
+            "Stopping\u{2026}".into()
+        } else if paused {
+            "Paused".into()
+        } else {
+            p.map_or("Counting\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0))
+        };
         self.g.text(&head, r(20.0, 36.0, 280.0, 26.0), F::Title, t.text);
         self.button(r(w - 196.0, 34.0, 84.0, 28.0), if paused { "Continue" } else { "Pause" }, H::Pause, false, false);
         self.button(r(w - 104.0, 34.0, 84.0, 28.0), "Cancel", H::Stop, false, false);
@@ -688,12 +886,32 @@ impl Win {
         let (b, ab) = (l.bytes.load(Relaxed), l.all_bytes.load(Relaxed));
         let (f, af) = (l.files.load(Relaxed), l.all_files.load(Relaxed));
         let bytes = ab > 0 || !l.counted.load(Relaxed);
-        let speed = if bytes { format!("{}/s", format_bytes(self.speed as u64)) } else { format!("{} items/s", num(self.speed as u64)) };
+        let speed = if bytes {
+            format!("{}/s", format_bytes(self.speed as u64))
+        } else {
+            format!("{} items/s", num(self.speed as u64))
+        };
         let left = if bytes { ab.saturating_sub(b) } else { af.saturating_sub(f) };
         let known = l.counted.load(Relaxed);
-        let rest = if !known || paused || self.speed < 1.0 || self.speeds.len() < 4 { "working it out".into() } else { time_left(left as f64 / self.speed) };
-        let items = if known { format!("{}{}", num(af.saturating_sub(f)), if ab > 0 { format!(" ({})", format_bytes(ab.saturating_sub(b))) } else { String::new() }) } else { "counting".into() };
-        for (i, (k, v)) in [("Now", l.name.lock().unwrap().clone()), ("Speed", speed), ("Time left", rest), ("Items left", items)].iter().enumerate() {
+        let rest = if !known || paused || self.speed < 1.0 || self.speeds.len() < 4 {
+            "working it out".into()
+        } else {
+            time_left(left as f64 / self.speed)
+        };
+        let items = if known {
+            format!(
+                "{}{}",
+                num(af.saturating_sub(f)),
+                if ab > 0 { format!(" ({})", format_bytes(ab.saturating_sub(b))) } else { String::new() }
+            )
+        } else {
+            "counting".into()
+        };
+        for (i, (k, v)) in
+            [("Now", l.name.lock().unwrap().clone()), ("Speed", speed), ("Time left", rest), ("Items left", items)]
+                .iter()
+                .enumerate()
+        {
             let y = 162.0 + i as f32 * 22.0;
             self.g.text(k, r(20.0, y, 90.0, 20.0), F::Left, t.sub);
             self.g.text(v, r(110.0, y, w - 130.0, 20.0), F::Left, t.text);
@@ -711,23 +929,37 @@ impl Win {
                 self.hover = h;
                 return new;
             }
-            WM_LBUTTONUP => if let Some(h) = at(self) {
-                self.click(h);
-            },
+            WM_LBUTTONUP => {
+                if let Some(h) = at(self) {
+                    self.click(h);
+                }
+            }
             WM_MOUSEWHEEL => self.scroll -= (wp.0 >> 16) as i16 as f32 / 120.0 * ROW * 2.0,
             WM_KEYDOWN => {
                 let n = self.buttons().len().max(1);
                 match VIRTUAL_KEY(wp.0 as u16) {
                     VK_ESCAPE if self.dlg.is_some() => self.answer(0),
                     VK_RETURN if self.dlg.is_some() => self.click(H::Button(self.focus)),
-                    VK_SPACE if self.dlg.is_some() => if self.focus == 0 && self.dlg.as_ref().is_some_and(|d| d.0.tick.is_some()) { self.click(H::Tick) } else { self.click(H::Button(self.focus)) },
+                    VK_SPACE if self.dlg.is_some() => {
+                        if self.focus == 0 && self.dlg.as_ref().is_some_and(|d| d.0.tick.is_some()) {
+                            self.click(H::Tick)
+                        } else {
+                            self.click(H::Button(self.focus))
+                        }
+                    }
                     VK_TAB if unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 => self.focus = (self.focus + n - 1) % n,
                     VK_TAB | VK_RIGHT => self.focus = (self.focus + 1) % n,
                     VK_LEFT => self.focus = (self.focus + n - 1) % n,
                     _ => return false,
                 }
             }
-            WM_CLOSE => if self.dlg.is_some() { self.answer(0) } else { self.live.cancel.store(true, Relaxed) },
+            WM_CLOSE => {
+                if self.dlg.is_some() {
+                    self.answer(0)
+                } else {
+                    self.live.cancel.store(true, Relaxed)
+                }
+            }
             WM_DPICHANGED => {
                 self.s = (wp.0 & 0xffff) as f32 / 96.0;
                 self.g.scale = self.s;
@@ -767,12 +999,18 @@ fn tick(h: HWND) {
             }
         }
         if w.dlg.is_some() {
-            if let Some(b) = &w.bar && w.live.files.load(Relaxed) > 0 {
+            if let Some(b) = &w.bar
+                && w.live.files.load(Relaxed) > 0
+            {
                 unsafe {
                     let _ = b.SetProgressState(h, TBPF_ERROR);
                 }
             }
-            return if shown && w.show_at.is_none() && w.hits.iter().any(|h| matches!(h.1, H::Button(_))) { Then::Nothing } else { Then::Question };
+            return if shown && w.show_at.is_none() && w.hits.iter().any(|h| matches!(h.1, H::Button(_))) {
+                Then::Nothing
+            } else {
+                Then::Question
+            };
         }
         w.sample();
         match w.show_at {
@@ -781,7 +1019,13 @@ fn tick(h: HWND) {
                 w.fit();
                 Then::Progress
             }
-            Some(_) => if shown { Then::Hide } else { Then::Nothing },
+            Some(_) => {
+                if shown {
+                    Then::Hide
+                } else {
+                    Then::Nothing
+                }
+            }
             None => {
                 unsafe {
                     let _ = InvalidateRect(Some(h), None, false);
@@ -822,8 +1066,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             WM_ERASEBKGND => return LRESULT(1),
             WM_NCDESTROY => {
-                WIN.with(|w| if let Ok(mut w) = w.try_borrow_mut() && let Some(w) = w.as_mut() {
-                    w.dead = true;
+                WIN.with(|w| {
+                    if let Ok(mut w) = w.try_borrow_mut()
+                        && let Some(w) = w.as_mut()
+                    {
+                        w.dead = true;
+                    }
                 });
                 PostMessageW(None, WM_NULL, WPARAM(0), LPARAM(0)).ok();
                 return DefWindowProcW(h, m, wp, lp);

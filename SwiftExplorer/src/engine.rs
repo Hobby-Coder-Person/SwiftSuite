@@ -117,8 +117,11 @@ impl Listing {
         e.name_off = self.names.len() as u32;
         e.name_len = name.len() as u16;
         // Search results hold relative paths, so look no further than the last folder.
-        e.ext_at = name.iter().rposition(|&c| c == b'.' as u16 || c == b'\\' as u16)
-            .filter(|&i| name[i] == b'.' as u16).unwrap_or(name.len()) as u16;
+        e.ext_at = name
+            .iter()
+            .rposition(|&c| c == b'.' as u16 || c == b'\\' as u16)
+            .filter(|&i| name[i] == b'.' as u16)
+            .unwrap_or(name.len()) as u16;
         if e.is_dir() && e.tag != DIR_SIZED {
             e.size = 0; // NTFS reports the size of its own index here
         }
@@ -198,18 +201,36 @@ pub fn list_dir(path: &str, cancel: &AtomicBool, mut progress: impl FnMut(&Listi
                 let (next, name, e) = if extd {
                     let d = &*(p as *const FILE_ID_EXTD_DIR_INFO);
                     let n = std::slice::from_raw_parts(d.FileName.as_ptr(), d.FileNameLength as usize / 2);
-                    (d.NextEntryOffset, n, Entry {
-                        attrs: d.FileAttributes, tag: d.ReparsePointTag, size: d.EndOfFile as u64, disk: d.AllocationSize as u64,
-                        modified: d.LastWriteTime, created: d.CreationTime, ..Default::default()
-                    })
+                    (
+                        d.NextEntryOffset,
+                        n,
+                        Entry {
+                            attrs: d.FileAttributes,
+                            tag: d.ReparsePointTag,
+                            size: d.EndOfFile as u64,
+                            disk: d.AllocationSize as u64,
+                            modified: d.LastWriteTime,
+                            created: d.CreationTime,
+                            ..Default::default()
+                        },
+                    )
                 } else {
                     let d = &*(p as *const FILE_FULL_DIR_INFO);
                     let n = std::slice::from_raw_parts(d.FileName.as_ptr(), d.FileNameLength as usize / 2);
                     let tag = if d.FileAttributes & ATTR_REPARSE != 0 { d.EaSize } else { 0 };
-                    (d.NextEntryOffset, n, Entry {
-                        attrs: d.FileAttributes, tag, size: d.EndOfFile as u64, disk: d.AllocationSize as u64,
-                        modified: d.LastWriteTime, created: d.CreationTime, ..Default::default()
-                    })
+                    (
+                        d.NextEntryOffset,
+                        n,
+                        Entry {
+                            attrs: d.FileAttributes,
+                            tag,
+                            size: d.EndOfFile as u64,
+                            disk: d.AllocationSize as u64,
+                            modified: d.LastWriteTime,
+                            created: d.CreationTime,
+                            ..Default::default()
+                        },
+                    )
                 };
                 let dot = b'.' as u16;
                 if name != [dot] && name != [dot, dot] {
@@ -240,13 +261,24 @@ pub enum SortBy {
     Prop(u8),
 }
 
-const KEY_FLAGS: u32 = LCMAP_SORTKEY | NORM_IGNORECASE.0 | NORM_IGNOREKANATYPE.0 | NORM_IGNOREWIDTH.0 | SORT_DIGITSASNUMBERS.0;
+const KEY_FLAGS: u32 =
+    LCMAP_SORTKEY | NORM_IGNORECASE.0 | NORM_IGNOREKANATYPE.0 | NORM_IGNOREWIDTH.0 | SORT_DIGITSASNUMBERS.0;
 
 // Declared here because in sort-key mode the destination is bytes, which the
 // `windows` crate's `&mut [u16]` signature cannot express.
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LCMapStringEx(locale: *const u16, flags: u32, src: *const u16, n: i32, dst: *mut u8, cap: i32, ver: *const u8, res: *const u8, l: isize) -> i32;
+    fn LCMapStringEx(
+        locale: *const u16,
+        flags: u32,
+        src: *const u16,
+        n: i32,
+        dst: *mut u8,
+        cap: i32,
+        ver: *const u8,
+        res: *const u8,
+        l: isize,
+    ) -> i32;
 }
 
 /// Locale sort key in which digit runs order by value ("2" before "10").
@@ -298,50 +330,71 @@ pub fn sort_value(e: &Entry, by: SortBy, in_sync_root: bool) -> Option<u64> {
 
 /// Sort indices the way Explorer does: folders first, then the column, ties by
 /// name. Descending flips the column and, as in Explorer, puts folders last.
-pub fn sort(l: &Listing, idx: &mut [u32], by: SortBy, desc: bool, type_rank: &(dyn Fn(usize) -> u64 + Sync), in_sync_root: bool) {
+pub fn sort(
+    l: &Listing,
+    idx: &mut [u32],
+    by: SortBy,
+    desc: bool,
+    type_rank: &(dyn Fn(usize) -> u64 + Sync),
+    in_sync_root: bool,
+) {
     if idx.len() < 2 {
         return;
     }
     let per = idx.len().div_ceil(threads_for(idx.len()));
     // Stage 1: build name keys in parallel.
     let blocks: Vec<(Vec<u8>, Vec<(u32, u32, u32)>)> = std::thread::scope(|s| {
-        let hs: Vec<_> = idx.chunks(per).map(|c| {
-            s.spawn(move || {
-                let mut bytes = Vec::with_capacity(c.len() * 48);
-                let mut spans = Vec::with_capacity(c.len());
-                for &i in c {
-                    let a = bytes.len() as u32;
-                    sort_key(l.name16(i as usize), &mut bytes);
-                    spans.push((i, a, bytes.len() as u32));
-                }
-                (bytes, spans)
+        let hs: Vec<_> = idx
+            .chunks(per)
+            .map(|c| {
+                s.spawn(move || {
+                    let mut bytes = Vec::with_capacity(c.len() * 48);
+                    let mut spans = Vec::with_capacity(c.len());
+                    for &i in c {
+                        let a = bytes.len() as u32;
+                        sort_key(l.name16(i as usize), &mut bytes);
+                        spans.push((i, a, bytes.len() as u32));
+                    }
+                    (bytes, spans)
+                })
             })
-        }).collect();
+            .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let cmp = |a: &Key, b: &Key| {
-        a.group.cmp(&b.group).then(a.num.cmp(&b.num)).then(a.prefix.cmp(&b.prefix)).then_with(|| a.name.cmp(b.name)).then(a.idx.cmp(&b.idx))
+        a.group
+            .cmp(&b.group)
+            .then(a.num.cmp(&b.num))
+            .then(a.prefix.cmp(&b.prefix))
+            .then_with(|| a.name.cmp(b.name))
+            .then(a.idx.cmp(&b.idx))
     };
     // Stage 2: sort each block; the final stable sort then only merges runs.
     let mut keys: Vec<Key> = std::thread::scope(|s| {
-        let hs: Vec<_> = blocks.iter().map(|(bytes, spans)| {
-            s.spawn(move || {
-                let mut v: Vec<Key> = spans.iter().map(|&(i, a, b)| {
-                    let e = &l.entries[i as usize];
-                    let name = &bytes[a as usize..b as usize];
-                    let mut p = [0u8; 8];
-                    let n = name.len().min(8);
-                    p[..n].copy_from_slice(&name[..n]);
-                    let num = match by {
-                        SortBy::Name => 0,
-                        _ => sort_value(e, by, in_sync_root).unwrap_or_else(|| type_rank(i as usize)),
-                    };
-                    Key { group: !e.is_dir() as u8, num, prefix: u64::from_be_bytes(p), name, idx: i }
-                }).collect();
-                v.sort_unstable_by(cmp);
-                v
+        let hs: Vec<_> = blocks
+            .iter()
+            .map(|(bytes, spans)| {
+                s.spawn(move || {
+                    let mut v: Vec<Key> = spans
+                        .iter()
+                        .map(|&(i, a, b)| {
+                            let e = &l.entries[i as usize];
+                            let name = &bytes[a as usize..b as usize];
+                            let mut p = [0u8; 8];
+                            let n = name.len().min(8);
+                            p[..n].copy_from_slice(&name[..n]);
+                            let num = match by {
+                                SortBy::Name => 0,
+                                _ => sort_value(e, by, in_sync_root).unwrap_or_else(|| type_rank(i as usize)),
+                            };
+                            Key { group: !e.is_dir() as u8, num, prefix: u64::from_be_bytes(p), name, idx: i }
+                        })
+                        .collect();
+                    v.sort_unstable_by(cmp);
+                    v
+                })
             })
-        }).collect();
+            .collect();
         hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     if blocks.len() > 1 {
@@ -388,7 +441,8 @@ pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: 
     let q = crate::query::Query::new(query);
     // Without a root, every fixed drive; results are then full paths.
     let first = if root.is_empty() { fixed_drives() } else { vec![String::new()] };
-    let under = |rel: &str| if root.is_empty() { rel.to_string() } else { format!("{}\\{rel}", root.trim_end_matches('\\')) };
+    let under =
+        |rel: &str| if root.is_empty() { rel.to_string() } else { format!("{}\\{rel}", root.trim_end_matches('\\')) };
     let state = Mutex::new((first, 0usize)); // relative dirs, busy workers
     let cv = Condvar::new();
     let n = std::thread::available_parallelism().map_or(4, |c| c.get()).min(12);
@@ -450,8 +504,11 @@ pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: 
 pub fn fixed_drives() -> Vec<String> {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     let m = unsafe { GetLogicalDrives() };
-    (0..26u8).filter(|i| m >> i & 1 == 1).map(|i| format!("{}:", (b'A' + i) as char))
-        .filter(|d| unsafe { GetDriveTypeW(PCWSTR(wide(&format!("{d}\\")).as_ptr())) } == 3).collect()
+    (0..26u8)
+        .filter(|i| m >> i & 1 == 1)
+        .map(|i| format!("{}:", (b'A' + i) as char))
+        .filter(|d| unsafe { GetDriveTypeW(PCWSTR(wide(&format!("{d}\\")).as_ptr())) } == 3)
+        .collect()
 }
 
 pub fn format_size(bytes: u64) -> String {
@@ -517,7 +574,31 @@ mod tests {
 
     #[test]
     fn natural_order_matches_shell() {
-        let names = ["file10.txt", "file2.txt", "File1.txt", "a", "B", "img_100", "img_20", "é", "e", "z", "_x", "1", "02", "10", "report (2).doc", "report (10).doc", "x-1", "x1", "readme.md", "README", "a b", "ab", "a.b"];
+        let names = [
+            "file10.txt",
+            "file2.txt",
+            "File1.txt",
+            "a",
+            "B",
+            "img_100",
+            "img_20",
+            "é",
+            "e",
+            "z",
+            "_x",
+            "1",
+            "02",
+            "10",
+            "report (2).doc",
+            "report (10).doc",
+            "x-1",
+            "x1",
+            "readme.md",
+            "README",
+            "a b",
+            "ab",
+            "a.b",
+        ];
         let l = listing(&names);
         let mut idx: Vec<u32> = (0..names.len() as u32).collect();
         sort(&l, &mut idx, SortBy::Name, false, &|_| 0, false);

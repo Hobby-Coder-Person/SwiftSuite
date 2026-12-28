@@ -1,6 +1,27 @@
 # SwiftExplorer
 
-A file manager for Windows 11 in Rust that looks and works like File Explorer.
+A fast file manager for Windows 11, written in Rust, that looks and works like
+File Explorer and can take its place.
+
+![SwiftExplorer showing a folder](docs/screenshot.png)
+
+It is young (version 0.1) and has been tested by few people on few computers. It
+moves and deletes real files, so keep a backup of anything that matters.
+
+## What it does
+
+- Tabs that can be dragged along the strip, to another window or into a new one
+- Folder tree, breadcrumbs, Home with pinned folders and favourites, details and preview panes
+- All the usual views, grouping, sorting by two columns, filters and extra columns
+- Its own menus, Properties window and copy engine, with the menu entries of other programs kept
+- Search by name, kind, size and date, and inside files; an optional index of whole NTFS drives
+- Zip files as folders, phones, network drives, earlier versions, undo
+- OneDrive status, with "Always keep" and "Free up space"
+- Pictures, videos and GIFs as desktop background, also from Wallpaper Engine
+
+## Build and run
+
+You need Windows 11, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 
     cargo build --release
     target\release\swiftexplorer.exe [folder ...]
@@ -8,41 +29,6 @@ A file manager for Windows 11 in Rust that looks and works like File Explorer.
 `--time` prints how long the start and each folder took. Settings are kept in
 `%LOCALAPPDATA%\SwiftExplorer\settings.txt`; set `theme=dark` or `theme=light`
 there to stop following Windows.
-
-## Layout
-
-| File | Job |
-|---|---|
-| `engine.rs` | Listing, sorting, search |
-| `query.rs` | What can be typed in the search box: `kind:picture size:>1mb OR date:today` |
-| `find.rs` | Words inside files, from Windows' search index; searches made before |
-| `columns.rs` | The extra detail columns |
-| `mft.rs` | NTFS index and its elevated helper |
-| `cloud.rs` | OneDrive status, keep / free up space |
-| `drive.rs` | SwiftDrive: sync state, problems, transfers, storage, links, versions, pictures of online-only files |
-| `menu.rs` | Our menus: a small window that is drawn like the rest |
-| `exts.rs` | Menu entries of other programs, loaded and run on their own thread |
-| `props.rs`, `info.rs` | Properties window; the facts it shows and the changes it makes |
-| `preview.rs` | Preview pane: pictures, text, folder contents |
-| `files.rs` | Copy, move, delete, rename and undo |
-| `archive.rs` | Zip contents: listing, taking out, changing; copying from phones |
-| `versions.rs` | Earlier versions of files |
-| `netdrive.rs` | Windows for connecting and disconnecting network drives |
-| `pdf.rs` | PDF pages for the preview |
-| `jobs.rs` | Their window: progress, name clashes, problems, confirmations |
-| `shell.rs` | Recycle Bin, clipboard, drag and drop, icons |
-| `work.rs` | Background threads |
-| `model.rs` | Tabs, selection, view layout |
-| `gfx.rs`, `ui.rs` | Drawing |
-| `access.rs` | What screen readers see (UI Automation) |
-| `replace.rs` | The switch that puts us in File Explorer's place, and back |
-| `handover.rs` | What Windows hands us to open, and what goes back to Explorer |
-| `helper.rs` | The process that stands by for programs that start `explorer.exe` themselves |
-| `announce.rs` | Our windows in Windows' list of folder windows, for "Show in folder" and scripts |
-| `backdrop.rs` | Desktop and lock screen backgrounds; the player for videos and GIFs |
-| `wallengine.rs` | Wallpapers from Wallpaper Engine |
-| `app.rs` | Input, commands, window |
-| `app/tabs.rs` | Dragging tabs: along the strip, between windows, into a new window |
 
 ## In place of File Explorer
 
@@ -57,8 +43,6 @@ A helper (`--helper`, no window, starts at sign-in) catches programs that start
 `explorer.exe` by name. The Control Panel, the desktop, the taskbar and the Open
 and Save windows of programs stay Windows' own.
 
-The icon is drawn by `assets/make_icon.py`.
-
 ## Backgrounds
 
 Pictures, videos and GIFs have "Set as background" in their menu and on the
@@ -69,18 +53,6 @@ the same. A video or GIF is played by a process of ours (`--background`) behind
 the icons; it rests while a window covers the screen, starts again at sign-in, and
 gives way when another background is chosen in Settings. The lock screen shows
 still pictures only: Windows has no way in for anything else.
-
-## Checks
-
-    cargo test --lib
-    cargo run --profile fast --example verify_sort      order against the shell
-    cargo run --profile fast --example verify_cloud     OneDrive status against the shell
-    cargo run --profile fast --example copy_bench <new folder> <new folder on another drive>   against the shell's engine
-    cargo run --profile fast --example drop_check  <empty folder>
-    cargo run --profile fast --example clip_check  <empty folder>
-    cargo run --profile fast --example dialog_bench <file>...   Properties and menu against stock, on a hidden desktop
-    cargo run --profile fast --example net_probe        what a shell folder lists, and when
-    cargo run --profile fast --example explorer_bench   paths on stdin, times Explorer's own view
 
 ## Known gaps
 
@@ -99,3 +71,11 @@ still pictures only: Windows has no way in for anything else.
 - Wallpaper Engine must have been started once from Steam before it takes commands. Its scenes are drawn by itself; its videos also play here without it.
 - Searches cannot be saved, pins cannot be put in another order by dragging, and each window has its own undo.
 - Not followed: names from `desktop.ini`, right-to-left layout, translations, policies that hide drives, and Explorer's settings for drive letters, friendly dates and merge questions.
+
+## More
+
+- [docs/CODE.md](docs/CODE.md): what each file does, and the checks
+- [docs/FINDINGS.md](docs/FINDINGS.md): how File Explorer works, what is done differently here, and measurements
+
+This project is not affiliated with or endorsed by Microsoft or the makers of
+Wallpaper Engine. Their names belong to them.

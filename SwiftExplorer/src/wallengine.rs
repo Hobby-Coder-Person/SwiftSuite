@@ -25,7 +25,9 @@ pub struct Project {
 fn read(text: &str, dir: &Path) -> Option<Project> {
     let j = JsonObject::Parse(&HSTRING::from(text.trim_start_matches('\u{feff}'))).ok()?;
     let s = |k: &str| j.GetNamedString(&HSTRING::from(k)).map(|v| v.to_string_lossy()).unwrap_or_default();
-    let title = Some(s("title")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let title = Some(s("title"))
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
     Some(Project { dir: dir.into(), title, kind: s("type").to_lowercase(), file: s("file"), preview: s("preview") })
 }
 pub fn project(dir: &Path) -> Option<Project> {
@@ -48,15 +50,18 @@ fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// The folders of Steam's libraries, from its `libraryfolders.vdf`.
 fn libraries(vdf: &str) -> Vec<PathBuf> {
-    vdf.lines().filter_map(|l| {
-        let mut p = l.split('"').skip(1).step_by(2);
-        (p.next()? == "path").then(|| p.next()).flatten().map(|v| PathBuf::from(v.replace(r"\\", r"\")))
-    }).collect()
+    vdf.lines()
+        .filter_map(|l| {
+            let mut p = l.split('"').skip(1).step_by(2);
+            (p.next()? == "path").then(|| p.next()).flatten().map(|v| PathBuf::from(v.replace(r"\\", r"\")))
+        })
+        .collect()
 }
 fn steam() -> Vec<PathBuf> {
     let Some(s) = crate::replace::read(r"Software\Valve\Steam", "SteamPath") else { return vec![] };
     let root = PathBuf::from(s.replace('/', r"\"));
-    let mut v = std::fs::read_to_string(root.join(r"steamapps\libraryfolders.vdf")).map(|t| libraries(&t)).unwrap_or_default();
+    let mut v =
+        std::fs::read_to_string(root.join(r"steamapps\libraryfolders.vdf")).map(|t| libraries(&t)).unwrap_or_default();
     v.push(root);
     v
 }
@@ -80,7 +85,8 @@ pub fn find() -> Option<Found> {
         }
         roots.push(l.join(format!(r"steamapps\workshop\content\{APP}")));
     }
-    let named = crate::replace::read(r"Software\WallpaperEngine", "installPath").map(PathBuf::from).filter(|p| p.is_file());
+    let named =
+        crate::replace::read(r"Software\WallpaperEngine", "installPath").map(PathBuf::from).filter(|p| p.is_file());
     homes.extend(exe.iter().chain(&named).filter_map(|p| p.parent().map(PathBuf::from)));
     for h in &homes {
         roots.extend([h.join(r"projects\myprojects"), h.join(r"projects\defaultprojects")]);
@@ -111,7 +117,14 @@ fn running() -> Option<PathBuf> {
 }
 
 pub fn projects(f: &Found) -> Vec<Project> {
-    let mut v: Vec<Project> = f.roots.iter().filter_map(|r| std::fs::read_dir(r).ok()).flatten().flatten().filter_map(|d| project(&d.path())).collect();
+    let mut v: Vec<Project> = f
+        .roots
+        .iter()
+        .filter_map(|r| std::fs::read_dir(r).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|d| project(&d.path()))
+        .collect();
     v.retain(|p| !p.kind.is_empty() || !p.preview.is_empty());
     v
 }
@@ -121,8 +134,23 @@ pub fn list(l: &mut Listing, v: &mut Vec<VirtualItem>) {
     for p in projects(&f) {
         let t = std::fs::metadata(&p.dir).map_or(0, |m| std::os::windows::fs::MetadataExt::last_write_time(&m) as i64);
         l.push(&p.title.encode_utf16().collect::<Vec<_>>(), Entry { modified: t, ..Default::default() });
-        let kind = match p.kind.as_str() { "video" => "videos", "web" => "web pages", "application" => "programs", "scene" => "scenes", _ => "presets" };
-        v.push(VirtualItem { pidl: Pidl(std::ptr::null_mut()), parse: p.dir.to_string_lossy().into_owned(), is_fs: false, folder: false, type_name: format!("Wallpaper Engine: {kind}"), space: None, props: vec![], pinned: false });
+        let kind = match p.kind.as_str() {
+            "video" => "videos",
+            "web" => "web pages",
+            "application" => "programs",
+            "scene" => "scenes",
+            _ => "presets",
+        };
+        v.push(VirtualItem {
+            pidl: Pidl(std::ptr::null_mut()),
+            parse: p.dir.to_string_lossy().into_owned(),
+            is_fs: false,
+            folder: false,
+            type_name: format!("Wallpaper Engine: {kind}"),
+            space: None,
+            props: vec![],
+            pinned: false,
+        });
     }
 }
 
@@ -138,7 +166,18 @@ fn number(config: &str, id: &str) -> Option<i32> {
     // reference: the iterator is empty once its object is gone.
     let users: Vec<JsonObject> = (&j).into_iter().filter_map(|u| u.Value().ok()?.GetObject().ok()).collect();
     let maps = users.iter().filter_map(|u| at(&at(&at(u, "general")?, "user")?, "monitormap"));
-    let all: Vec<(String, f64)> = maps.flat_map(|m| (&m).into_iter().filter_map(|s| Some((s.Key().ok()?.to_string_lossy(), s.Value().ok()?.GetObject().ok()?.GetNamedNumber(&HSTRING::from("location")).ok()?))).collect::<Vec<_>>()).collect();
+    let all: Vec<(String, f64)> = maps
+        .flat_map(|m| {
+            (&m).into_iter()
+                .filter_map(|s| {
+                    Some((
+                        s.Key().ok()?.to_string_lossy(),
+                        s.Value().ok()?.GetObject().ok()?.GetNamedNumber(&HSTRING::from("location")).ok()?,
+                    ))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
     all.iter().find(|x| x.0.eq_ignore_ascii_case(&id)).map(|x| x.1 as i32)
 }
 /// Screens by their names and places from the left.
@@ -212,11 +251,17 @@ mod tests {
     #[test]
     fn reads_projects_and_libraries() {
         let d = Path::new(r"C:\x\123");
-        let p = read("\u{feff}{\"title\":\"A \\u00e9\",\"type\":\"Scene\",\"file\":\"scene.json\",\"preview\":\"p.gif\"}", d).unwrap();
+        let p = read(
+            "\u{feff}{\"title\":\"A \\u00e9\",\"type\":\"Scene\",\"file\":\"scene.json\",\"preview\":\"p.gif\"}",
+            d,
+        )
+        .unwrap();
         assert_eq!((p.title.as_str(), p.kind.as_str(), p.preview.as_str()), ("A é", "scene", "p.gif"));
         assert_eq!(read("{}", d).unwrap().title, "123");
         assert!(read("nonsense", d).is_none());
-        let v = libraries("\"libraryfolders\"\n{\n \"0\"\n {\n  \"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n  \"label\" \"\"\n }\n}");
+        let v = libraries(
+            "\"libraryfolders\"\n{\n \"0\"\n {\n  \"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n  \"label\" \"\"\n }\n}",
+        );
         assert_eq!(v, [PathBuf::from(r"C:\Program Files (x86)\Steam")]);
     }
     #[test]

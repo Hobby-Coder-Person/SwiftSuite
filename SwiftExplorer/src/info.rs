@@ -70,7 +70,8 @@ pub fn basic(path: &str) -> Result<Basic> {
     } else if !dir {
         b.disk = disk_size(path).unwrap_or(b.size);
         b.opens_with = assoc(ext);
-        b.blocked = d.dwFileAttributes & crate::cloud::ATTR_RECALL_ON_DATA == 0 && std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok();
+        b.blocked = d.dwFileAttributes & crate::cloud::ATTR_RECALL_ON_DATA == 0
+            && std::fs::metadata(format!("{path}:Zone.Identifier")).is_ok();
     }
     Ok(b)
 }
@@ -85,9 +86,23 @@ fn disk_size(path: &str) -> Option<u64> {
     let w = engine::extended(path);
     unsafe {
         // No data access asked for, so an online-only file is not downloaded.
-        let h = CreateFileW(PCWSTR(w.as_ptr()), FILE_READ_ATTRIBUTES.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, None).ok()?;
+        let h = CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        .ok()?;
         let mut s = FILE_STANDARD_INFO::default();
-        let r = GetFileInformationByHandleEx(h, FileStandardInfo, &mut s as *mut _ as _, size_of::<FILE_STANDARD_INFO>() as u32);
+        let r = GetFileInformationByHandleEx(
+            h,
+            FileStandardInfo,
+            &mut s as *mut _ as _,
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        );
         let _ = CloseHandle(h);
         r.ok().map(|_| s.AllocationSize as u64)
     }
@@ -112,7 +127,15 @@ fn assoc(ext: &str) -> String {
         return String::new();
     }
     unsafe {
-        let ok = AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, PCWSTR(wide(ext).as_ptr()), None, Some(PWSTR(b.as_mut_ptr())), &mut n).is_ok();
+        let ok = AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            PCWSTR(wide(ext).as_ptr()),
+            None,
+            Some(PWSTR(b.as_mut_ptr())),
+            &mut n,
+        )
+        .is_ok();
         if ok { String::from_utf16_lossy(&b[..n.saturating_sub(1) as usize]) } else { String::new() }
     }
 }
@@ -170,21 +193,25 @@ pub fn count(paths: &[String], cancel: &AtomicBool, step: &(dyn Fn(Count) + Sync
                     drop(g);
                     let mut c = Count::default();
                     let mut more = vec![];
-                    match engine::list_dir(&if d.ends_with(':') { format!("{d}\\") } else { d.clone() }, cancel, |_| true) {
-                        Ok(l) => for i in 0..l.len() {
-                            let e = &l.entries[i];
-                            if e.is_dir() {
-                                c.folders += 1;
-                                // Links lead elsewhere; cloud folders do not.
-                                if e.attrs & 0x400 == 0 || crate::cloud::is_cloud_tag(e.tag) {
-                                    more.push(format!("{d}\\{}", l.name(i)));
+                    match engine::list_dir(&if d.ends_with(':') { format!("{d}\\") } else { d.clone() }, cancel, |_| {
+                        true
+                    }) {
+                        Ok(l) => {
+                            for i in 0..l.len() {
+                                let e = &l.entries[i];
+                                if e.is_dir() {
+                                    c.folders += 1;
+                                    // Links lead elsewhere; cloud folders do not.
+                                    if e.attrs & 0x400 == 0 || crate::cloud::is_cloud_tag(e.tag) {
+                                        more.push(format!("{d}\\{}", l.name(i)));
+                                    }
+                                } else {
+                                    c.files += 1;
+                                    c.bytes += e.size;
+                                    c.disk += e.disk;
                                 }
-                            } else {
-                                c.files += 1;
-                                c.bytes += e.size;
-                                c.disk += e.disk;
                             }
-                        },
+                        }
                         Err(_) => c.denied += 1,
                     }
                     g = state.lock().unwrap();
@@ -226,7 +253,8 @@ pub fn set_attrs(path: &str, on: u32, off: u32, deep: bool) -> Result<()> {
             SetFileAttributesW(PCWSTR(w.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if want == 0 { 0x80 } else { want }))?;
         }
         if deep && now & 0x10 != 0 && now & 0x400 == 0 {
-            let l = engine::list_dir(path, &AtomicBool::new(false), |_| true).map_err(|e| windows_core::Error::new(E_FAIL, e.to_string()))?;
+            let l = engine::list_dir(path, &AtomicBool::new(false), |_| true)
+                .map_err(|e| windows_core::Error::new(E_FAIL, e.to_string()))?;
             for i in 0..l.len() {
                 set_attrs(&shell::join(path, &l.name(i)), on, off, true)?;
             }
@@ -238,7 +266,15 @@ pub fn set_attrs(path: &str, on: u32, off: u32, deep: bool) -> Result<()> {
 fn compress(w: &[u16], on: bool) -> Result<()> {
     const FSCTL_SET_COMPRESSION: u32 = 0x9c040;
     unsafe {
-        let h = CreateFileW(PCWSTR(w.as_ptr()), GENERIC_READ.0 | GENERIC_WRITE.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, None)?;
+        let h = CreateFileW(
+            PCWSTR(w.as_ptr()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )?;
         let v = on as u16;
         let mut n = 0;
         let r = DeviceIoControl(h, FSCTL_SET_COMPRESSION, Some(&v as *const _ as _), 2, None, 0, Some(&mut n), None);
@@ -260,7 +296,8 @@ pub fn set_label(drive: &str, label: &str) -> Result<()> {
 pub fn set_label_as_admin(drive: &str, label: &str) -> Result<()> {
     let exe = std::env::current_exe().map_err(fail)?;
     // The space keeps an empty name an argument, and a quote cannot be in one.
-    crate::files::run_admin(&exe.to_string_lossy(), &format!("--label {} \"{label} \"", &drive[..2])).map_or(Err(E_ABORT.into()), |c| windows_core::HRESULT(c as i32).ok())
+    crate::files::run_admin(&exe.to_string_lossy(), &format!("--label {} \"{label} \"", &drive[..2]))
+        .map_or(Err(E_ABORT.into()), |c| windows_core::HRESULT(c as i32).ok())
 }
 
 // ---------------------------------------------------------------- shortcuts
@@ -287,7 +324,11 @@ pub fn link(path: &str) -> Result<Link> {
     let (l, _) = load_link(path, STGM_READ)?;
     let text = |f: &dyn Fn(&mut [u16]) -> Result<()>| {
         let mut b = vec![0u16; 2048];
-        if f(&mut b).is_ok() { String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() }
+        if f(&mut b).is_ok() {
+            String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)])
+        } else {
+            String::new()
+        }
     };
     unsafe {
         Ok(Link {
@@ -367,13 +408,20 @@ pub fn details(path: &str) -> Result<Vec<Detail>> {
         let list: IPropertyDescriptionList = i.GetPropertyDescriptionList(&PKEY_PropList_FullDetails)?;
         // What can be edited has to be asked of a store opened for writing. Ask
         // first and close it: two open at once wait for each other.
-        let keys: Vec<PROPERTYKEY> = (0..list.GetCount()?).map(|n| {
-            let mut k = PROPERTYKEY::default();
-            let _ = list.GetAt::<IPropertyDescription>(n).and_then(|d| d.GetPropertyKey(&mut k));
-            k
-        }).collect();
-        let write: Option<IPropertyStoreCapabilities> = if fast || b.dir || b.attrs & READONLY != 0 { None } else { i.GetPropertyStore::<IPropertyStore>(GPS_READWRITE).ok().and_then(|s| s.cast().ok()) };
-        let can: Vec<bool> = keys.iter().map(|k| write.as_ref().is_some_and(|c| c.IsPropertyWritable(k) == S_OK)).collect();
+        let keys: Vec<PROPERTYKEY> = (0..list.GetCount()?)
+            .map(|n| {
+                let mut k = PROPERTYKEY::default();
+                let _ = list.GetAt::<IPropertyDescription>(n).and_then(|d| d.GetPropertyKey(&mut k));
+                k
+            })
+            .collect();
+        let write: Option<IPropertyStoreCapabilities> = if fast || b.dir || b.attrs & READONLY != 0 {
+            None
+        } else {
+            i.GetPropertyStore::<IPropertyStore>(GPS_READWRITE).ok().and_then(|s| s.cast().ok())
+        };
+        let can: Vec<bool> =
+            keys.iter().map(|k| write.as_ref().is_some_and(|c| c.IsPropertyWritable(k) == S_OK)).collect();
         drop(write);
         let store: IPropertyStore = i.GetPropertyStore(if fast { GPS_FASTPROPERTIESONLY } else { GPS_DEFAULT })?;
         for n in 0..list.GetCount()? {
@@ -406,16 +454,29 @@ pub fn details(path: &str) -> Result<Vec<Detail>> {
 /// The properties Windows finds worth showing beside a file of its kind,
 /// without those that every file has. `fast` never opens the file.
 pub fn facts(path: &str, fast: bool) -> Result<Vec<(String, String)>> {
-    const SHOWN: [&str; 9] = ["System.Size", "System.DateModified", "System.DateCreated", "System.DateAccessed", "System.ItemTypeText", "System.ItemNameDisplay", "System.FileAttributes", "System.OfflineAvailability", "System.SharedWith"];
+    const SHOWN: [&str; 9] = [
+        "System.Size",
+        "System.DateModified",
+        "System.DateCreated",
+        "System.DateAccessed",
+        "System.ItemTypeText",
+        "System.ItemNameDisplay",
+        "System.FileAttributes",
+        "System.OfflineAvailability",
+        "System.SharedWith",
+    ];
     let mut out = vec![];
     unsafe {
         let i: IShellItem2 = shell::item_from_path(path)?.cast()?;
-        let list: IPropertyDescriptionList = i.GetPropertyDescriptionList(&crate::columns::key_of("System.PropList.PreviewDetails").ok_or(E_FAIL)?)?;
+        let list: IPropertyDescriptionList =
+            i.GetPropertyDescriptionList(&crate::columns::key_of("System.PropList.PreviewDetails").ok_or(E_FAIL)?)?;
         let store: IPropertyStore = i.GetPropertyStore(if fast { GPS_FASTPROPERTIESONLY } else { GPS_DEFAULT })?;
         for n in 0..list.GetCount()? {
             let d: IPropertyDescription = list.GetAt(n)?;
             let mut key = PROPERTYKEY::default();
-            if d.GetPropertyKey(&mut key).is_err() || d.GetCanonicalName().is_ok_and(|p| SHOWN.contains(&p.to_string().unwrap_or_default().as_str())) {
+            if d.GetPropertyKey(&mut key).is_err()
+                || d.GetCanonicalName().is_ok_and(|p| SHOWN.contains(&p.to_string().unwrap_or_default().as_str()))
+            {
                 continue;
             }
             let value = store.GetValue(&key).map(|v| crate::columns::show(&key, &v)).unwrap_or_default();
@@ -438,21 +499,41 @@ pub fn device(path: &str) -> Result<Vec<Detail>> {
     let get = |k: PROPERTYKEY| unsafe { i.GetProperty(&k) }.map(|v| crate::columns::show(&k, &v)).unwrap_or_default();
     let pnp = |pid| get(PROPERTYKEY { fmtid: PNPX, pid });
     let id = path.rsplit_once("uuid:").map(|x| format!("uuid:{}", x.1)).unwrap_or_default();
-    let dev: Option<IUPnPDevice> = (!id.is_empty()).then(|| unsafe {
-        let f: IUPnPDeviceFinder = CoCreateInstance(&UPnPDeviceFinder, None, CLSCTX_ALL).ok()?;
-        f.FindByUDN(&BSTR::from(&id)).ok()
-    }).flatten();
-    let say = |f: &dyn Fn(&IUPnPDevice) -> Result<BSTR>, else_: String| dev.as_ref().and_then(|d| f(d).ok()).map(|s| String::from_utf16_lossy(&s)).filter(|s| !s.is_empty()).unwrap_or(else_);
+    let dev: Option<IUPnPDevice> = (!id.is_empty())
+        .then(|| unsafe {
+            let f: IUPnPDeviceFinder = CoCreateInstance(&UPnPDeviceFinder, None, CLSCTX_ALL).ok()?;
+            f.FindByUDN(&BSTR::from(&id)).ok()
+        })
+        .flatten();
+    let say = |f: &dyn Fn(&IUPnPDevice) -> Result<BSTR>, else_: String| {
+        dev.as_ref()
+            .and_then(|d| f(d).ok())
+            .map(|s| String::from_utf16_lossy(&s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(else_)
+    };
     let rows = unsafe {
         [
-            ("Name", i.GetDisplayName(SIGDN_NORMALDISPLAY).map(take).unwrap_or_default()), ("Category", crate::columns::key_of("System.Category").map(get).unwrap_or_default()),
-            ("Manufacturer", say(&|d| d.ManufacturerName(), pnp(8192))), ("Model", say(&|d| d.ModelName(), pnp(8194))), ("Model number", say(&|d| d.ModelNumber(), pnp(8195))),
-            ("Description", say(&|d| d.Description(), String::new())), ("Serial number", say(&|d| d.SerialNumber(), pnp(12290))), (WEB_PAGE, say(&|d| d.PresentationURL(), pnp(8198))),
-            ("IP address", crate::columns::key_of("System.Devices.IpAddress").map(get).unwrap_or_default()), ("MAC address", pnp(12294)), ("Unique identifier", id),
+            ("Name", i.GetDisplayName(SIGDN_NORMALDISPLAY).map(take).unwrap_or_default()),
+            ("Category", crate::columns::key_of("System.Category").map(get).unwrap_or_default()),
+            ("Manufacturer", say(&|d| d.ManufacturerName(), pnp(8192))),
+            ("Model", say(&|d| d.ModelName(), pnp(8194))),
+            ("Model number", say(&|d| d.ModelNumber(), pnp(8195))),
+            ("Description", say(&|d| d.Description(), String::new())),
+            ("Serial number", say(&|d| d.SerialNumber(), pnp(12290))),
+            (WEB_PAGE, say(&|d| d.PresentationURL(), pnp(8198))),
+            ("IP address", crate::columns::key_of("System.Devices.IpAddress").map(get).unwrap_or_default()),
+            ("MAC address", pnp(12294)),
+            ("Unique identifier", id),
         ]
     };
     let mut out = vec![Detail { name: "Network device".into(), value: String::new(), key: None, editable: false }];
-    out.extend(rows.into_iter().filter(|r| !r.1.trim().is_empty()).map(|(n, v)| Detail { name: n.into(), value: v, key: Some(PROPERTYKEY::default()), editable: false }));
+    out.extend(rows.into_iter().filter(|r| !r.1.trim().is_empty()).map(|(n, v)| Detail {
+        name: n.into(),
+        value: v,
+        key: Some(PROPERTYKEY::default()),
+        editable: false,
+    }));
     Ok(out)
 }
 const WEB_PAGE: &str = "Device web page";
@@ -471,18 +552,40 @@ pub fn shares(path: &str) -> Vec<String> {
     let mut out = vec![];
     unsafe {
         let mut h = HKEY::default();
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows_core::w!(r"SYSTEM\CurrentControlSet\Services\LanmanServer\Shares"), None, KEY_READ, &mut h).is_err() {
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            windows_core::w!(r"SYSTEM\CurrentControlSet\Services\LanmanServer\Shares"),
+            None,
+            KEY_READ,
+            &mut h,
+        )
+        .is_err()
+        {
             return out;
         }
         for i in 0.. {
             let (mut n, mut b) = ([0u16; 300], [0u16; 2048]);
             let (mut nl, mut bl) = (300, size_of_val(&b) as u32);
-            let r = RegEnumValueW(h, i, Some(windows_core::PWSTR(n.as_mut_ptr())), &mut nl, None, None, Some(b.as_mut_ptr() as _), Some(&mut bl));
+            let r = RegEnumValueW(
+                h,
+                i,
+                Some(windows_core::PWSTR(n.as_mut_ptr())),
+                &mut nl,
+                None,
+                None,
+                Some(b.as_mut_ptr() as _),
+                Some(&mut bl),
+            );
             if r == ERROR_NO_MORE_ITEMS {
                 break;
             }
             let text = String::from_utf16_lossy(&b[..bl as usize / 2]);
-            if r.is_ok() && text.split('\0').any(|l| l.strip_prefix("Path=").is_some_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(path.trim_end_matches('\\')))) {
+            if r.is_ok()
+                && text.split('\0').any(|l| {
+                    l.strip_prefix("Path=")
+                        .is_some_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(path.trim_end_matches('\\')))
+                })
+            {
                 out.push(String::from_utf16_lossy(&n[..nl as usize]));
             }
         }
@@ -506,7 +609,14 @@ pub fn share_wizard(owner: HWND, path: &str) {
 /// Give a folder another icon, or its usual one back.
 pub fn set_folder_icon(path: &str, icon: Option<(&str, i32)>) -> Result<()> {
     let mut w = icon.map(|x| wide(x.0)).unwrap_or(vec![0]);
-    let mut s = SHFOLDERCUSTOMSETTINGS { dwSize: size_of::<SHFOLDERCUSTOMSETTINGS>() as u32, dwMask: FCSM_ICONFILE, pszIconFile: windows_core::PWSTR(w.as_mut_ptr()), cchIconFile: 0, iIconIndex: icon.map_or(0, |x| x.1), ..Default::default() };
+    let mut s = SHFOLDERCUSTOMSETTINGS {
+        dwSize: size_of::<SHFOLDERCUSTOMSETTINGS>() as u32,
+        dwMask: FCSM_ICONFILE,
+        pszIconFile: windows_core::PWSTR(w.as_mut_ptr()),
+        cchIconFile: 0,
+        iIconIndex: icon.map_or(0, |x| x.1),
+        ..Default::default()
+    };
     unsafe {
         SHGetSetFolderCustomSettings(&mut s, PCWSTR(wide(path).as_ptr()), FCS_FORCEWRITE)?;
         SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide(path).as_ptr() as _), None);
@@ -516,7 +626,8 @@ pub fn set_folder_icon(path: &str, icon: Option<(&str, i32)>) -> Result<()> {
 
 pub fn set_detail(path: &str, key: &PROPERTYKEY, text: &str) -> Result<()> {
     unsafe {
-        let s: IPropertyStore = SHGetPropertyStoreFromParsingName(PCWSTR(wide(path).as_ptr()), None::<&IBindCtx>, GPS_READWRITE)?;
+        let s: IPropertyStore =
+            SHGetPropertyStoreFromParsingName(PCWSTR(wide(path).as_ptr()), None::<&IBindCtx>, GPS_READWRITE)?;
         let mut v = PROPVARIANT::default();
         if !text.trim().is_empty() {
             v = InitPropVariantFromStringAsVector(PCWSTR(wide(text).as_ptr()))?;
@@ -530,7 +641,13 @@ pub fn set_detail(path: &str, key: &PROPERTYKEY, text: &str) -> Result<()> {
 // ---------------------------------------------------------------- security
 
 /// Name, access mask, applies to files as well as folders.
-pub const RIGHTS: [(&str, u32); 5] = [("Full control", 0x1f01ff), ("Modify", 0x1301bf), ("Read & execute", 0x1200a9), ("Read", 0x120089), ("Write", 0x100116)];
+pub const RIGHTS: [(&str, u32); 5] = [
+    ("Full control", 0x1f01ff),
+    ("Modify", 0x1301bf),
+    ("Read & execute", 0x1200a9),
+    ("Read", 0x120089),
+    ("Write", 0x100116),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Who {
@@ -581,7 +698,17 @@ fn account(sid: PSID) -> String {
     let (mut n, mut d) = ([0u16; 256], [0u16; 256]);
     let (mut nl, mut dl, mut u) = (256, 256, SID_NAME_USE::default());
     unsafe {
-        if LookupAccountSidW(None, sid, Some(PWSTR(n.as_mut_ptr())), &mut nl, Some(PWSTR(d.as_mut_ptr())), &mut dl, &mut u).is_ok() {
+        if LookupAccountSidW(
+            None,
+            sid,
+            Some(PWSTR(n.as_mut_ptr())),
+            &mut nl,
+            Some(PWSTR(d.as_mut_ptr())),
+            &mut dl,
+            &mut u,
+        )
+        .is_ok()
+        {
             let (n, d) = (String::from_utf16_lossy(&n[..nl as usize]), String::from_utf16_lossy(&d[..dl as usize]));
             return if d.is_empty() || u == SidTypeWellKnownGroup { n } else { format!("{n} ({d})") };
         }
@@ -602,7 +729,17 @@ fn acl_of(path: &str) -> Result<(Desc, *mut ACL, PSID)> {
     let w = engine::extended(path);
     let (mut sd, mut acl, mut owner) = (PSECURITY_DESCRIPTOR::default(), std::ptr::null_mut(), PSID::default());
     unsafe {
-        GetNamedSecurityInfoW(PCWSTR(w.as_ptr()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, Some(&mut owner), None, Some(&mut acl), None, &mut sd).ok()?;
+        GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            Some(&mut acl),
+            None,
+            &mut sd,
+        )
+        .ok()?;
     }
     Ok((Desc(sd), acl, owner))
 }
@@ -616,7 +753,12 @@ pub fn security(path: &str) -> Result<Security> {
         if GetSecurityDescriptorControl(sd.0, &mut ctl, &mut rev).is_ok() {
             out.protected = ctl & SE_DACL_PROTECTED.0 != 0;
         }
-        let map = GENERIC_MAPPING { GenericRead: 0x120089, GenericWrite: 0x120116, GenericExecute: 0x1200a0, GenericAll: 0x1f01ff };
+        let map = GENERIC_MAPPING {
+            GenericRead: 0x120089,
+            GenericWrite: 0x120116,
+            GenericExecute: 0x1200a0,
+            GenericAll: 0x1f01ff,
+        };
         for i in 0..if acl.is_null() { 0 } else { (*acl).AceCount as u32 } {
             let mut p = std::ptr::null_mut();
             if GetAce(acl, i, &mut p).is_err() {
@@ -655,14 +797,28 @@ pub fn toggle(mask: u32, right: usize, on: bool) -> u32 {
     if on {
         return mask | m;
     }
-    RIGHTS.iter().enumerate().filter(|(i, r)| *i != right && r.1 & m != m && mask & r.1 == r.1).fold(0, |a, (_, r)| a | r.1)
+    RIGHTS
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| *i != right && r.1 & m != m && mask & r.1 == r.1)
+        .fold(0, |a, (_, r)| a | r.1)
 }
 
 pub fn find_account(name: &str) -> Result<Who> {
     let (mut sid, mut n) = (vec![0u8; 256], 256u32);
     let (mut d, mut dl, mut u) = ([0u16; 256], 256u32, SID_NAME_USE::default());
     let p = PSID(sid.as_mut_ptr() as _);
-    unsafe { LookupAccountNameW(None, PCWSTR(wide(name).as_ptr()), Some(p), &mut n, Some(PWSTR(d.as_mut_ptr())), &mut dl, &mut u)? };
+    unsafe {
+        LookupAccountNameW(
+            None,
+            PCWSTR(wide(name).as_ptr()),
+            Some(p),
+            &mut n,
+            Some(PWSTR(d.as_mut_ptr())),
+            &mut dl,
+            &mut u,
+        )?
+    };
     let sid = sid_bytes(p);
     Ok(Who { name: account(PSID(sid.as_ptr() as _)), sid, allow: RIGHTS[2].1, deny: 0, from_allow: 0, from_deny: 0 })
 }
@@ -699,7 +855,10 @@ pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
             }
             let (kind, f) = (h.AceType, h.AceFlags & 0x7);
             if reach.insert((sid, kind), f).is_some_and(|x| x != f) {
-                return Err(windows_core::Error::new(E_FAIL, "this account has separate entries for the folder and for what is inside; change them in Windows' own advanced security window"));
+                return Err(windows_core::Error::new(
+                    E_FAIL,
+                    "this account has separate entries for the folder and for what is inside; change them in Windows' own advanced security window",
+                ));
             }
             DeleteAce(acl, i)?;
         }
@@ -713,11 +872,16 @@ pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
                     if mask == 0 {
                         continue;
                     }
-                    let mut e = EXPLICIT_ACCESS_W { grfAccessPermissions: mask, grfAccessMode: mode, grfInheritance: match reach.get(&(w.sid.clone(), kind)) {
-                        Some(f) => ACE_FLAGS(*f as u32),
-                        None if dir => SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-                        None => NO_INHERITANCE,
-                    }, Trustee: TRUSTEE_W::default() };
+                    let mut e = EXPLICIT_ACCESS_W {
+                        grfAccessPermissions: mask,
+                        grfAccessMode: mode,
+                        grfInheritance: match reach.get(&(w.sid.clone(), kind)) {
+                            Some(f) => ACE_FLAGS(*f as u32),
+                            None if dir => SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                            None => NO_INHERITANCE,
+                        },
+                        Trustee: TRUSTEE_W::default(),
+                    };
                     e.Trustee.TrusteeForm = TRUSTEE_IS_SID;
                     e.Trustee.ptstrName = PWSTR(w.sid.as_ptr() as _);
                     let mut next = std::ptr::null_mut();
@@ -727,7 +891,16 @@ pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
                 }
             }
             let w = engine::extended(path);
-            SetNamedSecurityInfoW(PCWSTR(w.as_ptr()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(cur), None).ok()
+            SetNamedSecurityInfoW(
+                PCWSTR(w.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(cur),
+                None,
+            )
+            .ok()
         }
     };
     let r = run();
@@ -748,9 +921,17 @@ pub fn signer(path: &str) -> Option<String> {
     use windows::Win32::Security::WinTrust::*;
     let w = wide(path);
     unsafe {
-        let mut f = WINTRUST_FILE_INFO { cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32, pcwszFilePath: PCWSTR(w.as_ptr()), ..Default::default() };
+        let mut f = WINTRUST_FILE_INFO {
+            cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+            pcwszFilePath: PCWSTR(w.as_ptr()),
+            ..Default::default()
+        };
         let mut d = WINTRUST_DATA {
-            cbStruct: size_of::<WINTRUST_DATA>() as u32, dwUIChoice: WTD_UI_NONE, fdwRevocationChecks: WTD_REVOKE_NONE, dwUnionChoice: WTD_CHOICE_FILE, dwStateAction: WTD_STATEACTION_VERIFY,
+            cbStruct: size_of::<WINTRUST_DATA>() as u32,
+            dwUIChoice: WTD_UI_NONE,
+            fdwRevocationChecks: WTD_REVOKE_NONE,
+            dwUnionChoice: WTD_CHOICE_FILE,
+            dwStateAction: WTD_STATEACTION_VERIFY,
             dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL, // never goes online
             ..Default::default()
         };
@@ -783,7 +964,18 @@ const LAYERS: PCWSTR = windows_core::w!(r"Software\Microsoft\Windows NT\CurrentV
 pub fn compat(path: &str) -> Vec<String> {
     use windows::Win32::System::Registry::*;
     let (mut b, mut n) = ([0u16; 512], 1024u32);
-    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, LAYERS, PCWSTR(wide(path).as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) }.is_ok();
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            LAYERS,
+            PCWSTR(wide(path).as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(b.as_mut_ptr() as _),
+            Some(&mut n),
+        )
+    }
+    .is_ok();
     let s = if ok { String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]) } else { String::new() };
     s.split_whitespace().filter(|x| *x != "~").map(Into::into).collect()
 }
@@ -796,7 +988,15 @@ pub fn set_compat(path: &str, v: &[String]) -> Result<()> {
             return if e == ERROR_FILE_NOT_FOUND { Ok(()) } else { e.ok() };
         }
         let d = wide(&format!("~ {}", v.join(" ")));
-        RegSetKeyValueW(HKEY_CURRENT_USER, LAYERS, PCWSTR(name.as_ptr()), REG_SZ.0, Some(d.as_ptr() as _), d.len() as u32 * 2).ok()
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            LAYERS,
+            PCWSTR(name.as_ptr()),
+            REG_SZ.0,
+            Some(d.as_ptr() as _),
+            d.len() as u32 * 2,
+        )
+        .ok()
     }
 }
 
@@ -810,7 +1010,11 @@ fn fail(e: impl ToString) -> windows_core::Error {
 pub fn zip(paths: &[String]) -> Result<String> {
     let bad = || windows_core::Error::from(E_INVALIDARG);
     let (dir, first) = shell::split(paths.first().ok_or_else(bad)?).ok_or_else(bad)?;
-    let stem = if std::path::Path::new(&paths[0]).is_dir() { first.as_str() } else { first.rfind('.').filter(|&p| p > 0).map_or(first.as_str(), |p| &first[..p]) };
+    let stem = if std::path::Path::new(&paths[0]).is_dir() {
+        first.as_str()
+    } else {
+        first.rfind('.').filter(|&p| p > 0).map_or(first.as_str(), |p| &first[..p])
+    };
     let out = shell::free_name(&dir, stem, ".zip");
     let r = write_zip(&out, paths);
     if r.is_err() {
@@ -824,12 +1028,25 @@ pub fn pack(paths: &[String], ext: &str) -> Result<String> {
     use std::os::windows::process::CommandExt;
     let bad = || windows_core::Error::from(E_INVALIDARG);
     let (dir, first) = shell::split(paths.first().ok_or_else(bad)?).ok_or_else(bad)?;
-    let stem = if std::path::Path::new(&paths[0]).is_dir() { first.as_str() } else { first.rfind('.').filter(|&p| p > 0).map_or(first.as_str(), |p| &first[..p]) };
+    let stem = if std::path::Path::new(&paths[0]).is_dir() {
+        first.as_str()
+    } else {
+        first.rfind('.').filter(|&p| p > 0).map_or(first.as_str(), |p| &first[..p])
+    };
     let out = shell::free_name(&dir, stem, ext);
     let exe = format!("{}\\System32\\tar.exe", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()));
     // A name may look like an option or a list of names.
-    let names = paths.iter().filter_map(|p| shell::split(p)).map(|x| if x.1.starts_with(['-', '@']) { format!("./{}", x.1) } else { x.1 });
-    let r = std::process::Command::new(exe).args(["-a", "-c", "-f", &out]).args(names).current_dir(&dir).creation_flags(0x0800_0000).output().map_err(fail)?;
+    let names = paths
+        .iter()
+        .filter_map(|p| shell::split(p))
+        .map(|x| if x.1.starts_with(['-', '@']) { format!("./{}", x.1) } else { x.1 });
+    let r = std::process::Command::new(exe)
+        .args(["-a", "-c", "-f", &out])
+        .args(names)
+        .current_dir(&dir)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(fail)?;
     if !r.status.success() {
         let _ = std::fs::remove_file(&out); // our own unfinished file
         return Err(fail(String::from_utf8_lossy(&r.stderr).trim().to_string()));
@@ -842,12 +1059,28 @@ fn write_zip(out: &str, paths: &[String]) -> Result<()> {
     let f = std::fs::File::create_new(out).map_err(fail)?;
     let mut z = ZipWriter::new(std::io::BufWriter::with_capacity(1 << 20, f));
     // (path, name inside the archive), folders before what is in them
-    let mut todo: Vec<(String, String)> = paths.iter().rev().filter_map(|p| Some((p.clone(), shell::split(p)?.1))).collect();
+    let mut todo: Vec<(String, String)> =
+        paths.iter().rev().filter_map(|p| Some((p.clone(), shell::split(p)?.1))).collect();
     while let Some((p, name)) = todo.pop() {
         let e = |x: &dyn std::fmt::Display| fail(format!("{name}: {x}"));
         let b = basic(&p).map_err(|x| e(&x.message()))?;
-        let t = local_time(b.modified).and_then(|t| DateTime::from_date_and_time(t.wYear, t.wMonth as u8, t.wDay as u8, t.wHour as u8, t.wMinute as u8, t.wSecond as u8).ok()).unwrap_or_default();
-        let o = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).last_modified_time(t).large_file(b.size >= u32::MAX as u64);
+        let t = local_time(b.modified)
+            .and_then(|t| {
+                DateTime::from_date_and_time(
+                    t.wYear,
+                    t.wMonth as u8,
+                    t.wDay as u8,
+                    t.wHour as u8,
+                    t.wMinute as u8,
+                    t.wSecond as u8,
+                )
+                .ok()
+            })
+            .unwrap_or_default();
+        let o = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .last_modified_time(t)
+            .large_file(b.size >= u32::MAX as u64);
         if b.dir {
             z.add_directory(format!("{name}/"), o).map_err(|x| e(&x))?;
             if b.attrs & 0x400 != 0 && std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_symlink()) {
@@ -882,7 +1115,8 @@ pub fn unzip(path: &str) -> Result<String> {
     let (dir, name) = shell::split(path).ok_or_else(|| windows_core::Error::from(E_INVALIDARG))?;
     let out = shell::free_name(&dir, name.rfind('.').map_or(name.as_str(), |p| &name[..p]), "");
     if name.to_lowercase().ends_with(".zip") {
-        let mut z = ::zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path).map_err(fail)?)).map_err(fail)?;
+        let mut z =
+            ::zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path).map_err(fail)?)).map_err(fail)?;
         // Checks each name, so nothing can land outside the new folder.
         z.extract(&out).map_err(fail)?;
     } else {
@@ -904,12 +1138,17 @@ fn untar(path: &str, out: &str) -> Result<()> {
     let link = shell::join(out, "swiftexplorer-source.tmp");
     let linked = std::fs::hard_link(path, &link).is_ok();
     let from = if linked { "swiftexplorer-source.tmp" } else { path };
-    let r = std::process::Command::new(exe).args(["-x", "-f", from]).current_dir(out).creation_flags(0x0800_0000).output();
+    let r =
+        std::process::Command::new(exe).args(["-x", "-f", from]).current_dir(out).creation_flags(0x0800_0000).output();
     if linked {
         let _ = std::fs::remove_file(&link);
     }
     let o = r.map_err(fail)?;
-    if o.status.success() { Ok(()) } else { Err(fail(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("the archive could not be read"))) }
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(fail(String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("the archive could not be read")))
+    }
 }
 
 /// Where the user picks default programs; Windows allows no other way.
@@ -954,7 +1193,7 @@ mod tests {
         assert!(basic(&format!("{d}\\in\\two.txt")).unwrap().attrs & 3 == 3);
         set_attrs(&d, 0, READONLY | HIDDEN, true).unwrap();
         assert_eq!(basic(&f).unwrap().attrs & 3, 0);
-        let c = count(&[d.clone()], &AtomicBool::new(false), &|_| {});
+        let c = count(std::slice::from_ref(&d), &AtomicBool::new(false), &|_| {});
         assert_eq!((c.files, c.folders, c.bytes, c.denied), (2, 1, 5010, 0));
         std::fs::remove_dir_all(d).unwrap();
     }
@@ -982,7 +1221,10 @@ mod tests {
     #[test]
     fn permissions_for_what_is_inside() {
         let d = dir("si");
-        let ic = |a: &[&str]| String::from_utf8_lossy(&std::process::Command::new("icacls").arg(&d).args(a).output().unwrap().stdout).to_string();
+        let ic = |a: &[&str]| {
+            String::from_utf8_lossy(&std::process::Command::new("icacls").arg(&d).args(a).output().unwrap().stdout)
+                .to_string()
+        };
         let g = |v: &Security| v.who.iter().find(|w| w.sid == find_account("Guest").unwrap().sid).cloned();
         ic(&["/grant", "Guest:(R)"]);
         ic(&["/grant", "Guest:(OI)(CI)(IO)(F)"]);
@@ -1003,11 +1245,18 @@ mod tests {
         let d = dir("d");
         // The smallest picture Windows can write: made by its own encoder.
         let f = format!("{d}\\p.jpg");
-        std::fs::write(&f, include_bytes!("../docs/pixel.jpg")).unwrap();
+        std::fs::write(&f, include_bytes!("testdata/pixel.jpg")).unwrap();
         let t = std::time::Instant::now();
         let v = details(&f).unwrap();
         assert!(t.elapsed().as_secs() < 5);
-        let title = v.iter().find(|x| x.key.is_some_and(|k| k.fmtid == windows_core::GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9) && k.pid == 2)).expect("title is listed");
+        let title = v
+            .iter()
+            .find(|x| {
+                x.key.is_some_and(|k| {
+                    k.fmtid == windows_core::GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9) && k.pid == 2
+                })
+            })
+            .expect("title is listed");
         assert!(title.editable && title.value.is_empty());
         set_detail(&f, &title.key.unwrap(), "Ünïcode 名").unwrap();
         assert!(details(&f).unwrap().iter().any(|x| x.key == title.key && x.value == "Ünïcode 名"));
@@ -1025,10 +1274,11 @@ mod tests {
         let new = Link { args: "/a".into(), comment: "note".into(), show: 3, ..old.clone() };
         set_link(&l, &new, &old).unwrap();
         assert_eq!(link(&l).unwrap(), new);
-        let z = zip(&[f.clone()]).unwrap();
+        let z = zip(std::slice::from_ref(&f)).unwrap();
         let u = unzip(&z).unwrap();
         assert_ne!(u, z);
-        let got: Vec<_> = std::fs::read_dir(&u).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let got: Vec<_> =
+            std::fs::read_dir(&u).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         assert_eq!(got, ["-odd ünï 名.txt"]);
         assert_eq!(std::fs::read_to_string(shell::join(&u, &got[0])).unwrap(), "hello");
         // A folder tree, and a format that goes through tar.exe.
@@ -1040,11 +1290,18 @@ mod tests {
         assert!(std::path::Path::new(&format!("{u}\\tree\\empty")).is_dir());
         assert_eq!(std::fs::read(format!("{u}\\tree\\n.txt")).unwrap().len(), 100_000);
         let t = format!("{d}\\名.tar");
-        let ok = std::process::Command::new("tar.exe").args(["-c", "-f", "plain.tar", "tree"]).current_dir(&d).status().unwrap();
+        let ok = std::process::Command::new("tar.exe")
+            .args(["-c", "-f", "plain.tar", "tree"])
+            .current_dir(&d)
+            .status()
+            .unwrap();
         assert!(ok.success());
         std::fs::rename(format!("{d}\\plain.tar"), &t).unwrap();
         let u = unzip(&t).unwrap();
-        assert!(std::path::Path::new(&format!("{u}\\tree\\n.txt")).exists() && !std::path::Path::new(&format!("{u}\\swiftexplorer-source.tmp")).exists());
+        assert!(
+            std::path::Path::new(&format!("{u}\\tree\\n.txt")).exists()
+                && !std::path::Path::new(&format!("{u}\\swiftexplorer-source.tmp")).exists()
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }

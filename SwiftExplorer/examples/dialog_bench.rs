@@ -59,12 +59,33 @@ fn main() {
     unsafe {
         if std::env::var_os("SWX_HIDDEN").is_none() {
             std::env::set_var("SWX_HIDDEN", "1");
-            let d = CreateDesktopW(w!("swx_bench"), PCWSTR::null(), None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).unwrap();
+            let d = CreateDesktopW(w!("swx_bench"), PCWSTR::null(), None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
+                .unwrap();
             let mut name = wide("swx_bench");
-            let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(name.as_mut_ptr()), ..Default::default() };
+            let si = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: PWSTR(name.as_mut_ptr()),
+                ..Default::default()
+            };
             let mut pi = PROCESS_INFORMATION::default();
-            let mut cl = wide(&format!("\"{}\" {}", std::env::current_exe().unwrap().display(), args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ")));
-            CreateProcessW(None, Some(PWSTR(cl.as_mut_ptr())), None, None, true, PROCESS_CREATION_FLAGS(0), None, None, &si, &mut pi).unwrap();
+            let mut cl = wide(&format!(
+                "\"{}\" {}",
+                std::env::current_exe().unwrap().display(),
+                args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ")
+            ));
+            CreateProcessW(
+                None,
+                Some(PWSTR(cl.as_mut_ptr())),
+                None,
+                None,
+                true,
+                PROCESS_CREATION_FLAGS(0),
+                None,
+                None,
+                &si,
+                &mut pi,
+            )
+            .unwrap();
             if WaitForSingleObject(pi.hProcess, 55_000) != WAIT_OBJECT_0 {
                 println!("took too long; stopped");
                 let _ = TerminateProcess(pi.hProcess, 1);
@@ -83,10 +104,16 @@ fn main() {
             let (mut stock, mut ours, mut menu) = (vec![], vec![], vec![]);
             for _ in 0..5 {
                 let t = Instant::now();
-                props::open(None, vec![p.clone()], g.sibling(), Theme::new(false, 0xff0067c0), false);
+                props::open(None, vec![p.clone()], g.sibling(), Theme::new(false, 0xff0067c0), false, false);
                 ours.push(t.elapsed().as_secs_f64() * 1000.0);
                 let h = FindWindowW(w!("SwiftProps"), None).unwrap();
-                wait(|| false || { let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)); pump(); !IsWindow(Some(h)).as_bool() });
+                wait(|| {
+                    false || {
+                        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        pump();
+                        !IsWindow(Some(h)).as_bool()
+                    }
+                });
 
                 let w = wide(p);
                 let t = Instant::now();
@@ -103,7 +130,10 @@ fn main() {
 
                 // The stock menu cannot be drawn before this has finished.
                 let t = Instant::now();
-                let cm: IContextMenu = shell::array_of(&[shell::Pidl::parse(p).unwrap()]).unwrap().BindToHandler(None::<&IBindCtx>, &BHID_SFUIObject).unwrap();
+                let cm: IContextMenu = shell::array_of(&[shell::Pidl::parse(p).unwrap()])
+                    .unwrap()
+                    .BindToHandler(None::<&IBindCtx>, &BHID_SFUIObject)
+                    .unwrap();
                 let m = CreatePopupMenu().unwrap();
                 let _ = cm.QueryContextMenu(m, 0, 1, 0x7fff, CMF_EXPLORE | CMF_CANRENAME);
                 menu.push(t.elapsed().as_secs_f64() * 1000.0);

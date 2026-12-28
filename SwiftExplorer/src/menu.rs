@@ -71,7 +71,17 @@ impl Row {
             }
         }
         let letter = letter.or_else(|| label.chars().next().and_then(|x| x.to_lowercase().next()));
-        Row { label, keys: keys.into(), glyph: "", image: None, kind, enabled: true, checked: false, slot: None, letter }
+        Row {
+            label,
+            keys: keys.into(),
+            glyph: "",
+            image: None,
+            kind,
+            enabled: true,
+            checked: false,
+            slot: None,
+            letter,
+        }
     }
     pub fn sep() -> Row {
         Row::new("", Kind::Sep)
@@ -143,7 +153,8 @@ pub fn cancel() {
     CANCEL.set(true);
     unsafe {
         // Wake the menu's loop so it notices.
-        let _ = PostThreadMessageW(windows::Win32::System::Threading::GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ =
+            PostThreadMessageW(windows::Win32::System::Threading::GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -172,9 +183,30 @@ fn window(owner: HWND, like: &Gfx) -> (HWND, Gfx) {
     }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("SwiftMenu"), ..Default::default() };
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DROPSHADOW,
+            lpfnWndProc: Some(proc),
+            hInstance: inst.into(),
+            lpszClassName: w!("SwiftMenu"),
+            ..Default::default()
+        };
         RegisterClassExW(&wc);
-        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("SwiftMenu"), w!(""), WS_POPUP, 0, 0, 1, 1, Some(owner), None, Some(inst.into()), None).unwrap_or_default();
+        let h = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("SwiftMenu"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            Some(owner),
+            None,
+            Some(inst.into()),
+            None,
+        )
+        .unwrap_or_default();
         let round = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
         (h, like.sibling())
@@ -307,7 +339,10 @@ impl Open<'_> {
         if l.path.is_empty() && !self.m.tools.is_empty() {
             let n = self.m.tools.len() as f32;
             let step = (w - 2.0 * PAD) / n;
-            out.extend((0..self.m.tools.len()).map(|i| (TOOL + i, r(PAD + i as f32 * step + (step - 40.0) / 2.0, y, 40.0, 36.0))));
+            out.extend(
+                (0..self.m.tools.len())
+                    .map(|i| (TOOL + i, r(PAD + i as f32 * step + (step - 40.0) / 2.0, y, 40.0, 36.0))),
+            );
             y += STRIP;
         }
         for (i, x) in rows_at(&self.m.rows, &l.path).iter().enumerate() {
@@ -376,7 +411,9 @@ impl Open<'_> {
         }
         // More above or below: the wheel and arrow keys reach it.
         let hh = h as f32 / self.s;
-        for (more, y, glyph) in [(l.scroll > 1.0, 0.0, "\u{E70E}"), (l.total - l.scroll - hh > 1.0, hh - 16.0, "\u{E70D}")] {
+        for (more, y, glyph) in
+            [(l.scroll > 1.0, 0.0, "\u{E70E}"), (l.total - l.scroll - hh > 1.0, hh - 16.0, "\u{E70D}")]
+        {
             if more {
                 let q = r(0.0, y, w as f32 / self.s, 16.0);
                 l.g.fill(q, t.bar);
@@ -391,12 +428,32 @@ impl Open<'_> {
         l.g.end();
         if crate::access::on() {
             use crate::access::{Item, Role, publish};
-            let v = self.places(l).into_iter().filter_map(|(i, q)| {
-                let (name, on) = if i >= TOOL { (self.m.tools[i - TOOL].1, self.m.tools[i - TOOL].3) } else { (&rows[i].label[..], rows[i].enabled) };
-                let q = if i >= TOOL { q } else { r(q.x, q.y, q.w, q.h) };
-                let sub = i < TOOL && matches!(rows[i].kind, Kind::Sub(_));
-                (!name.is_empty()).then(|| Item { on, focus: l.hot == Some(i), help: if i < TOOL { rows[i].keys.clone() } else { String::new() }, selected: (i < TOOL && rows[i].checked).then_some(true), ..Item::new(&format!("m{i}"), 0, Role::MenuItem, &if sub { format!("{name}, sub-menu") } else { name.into() }, q) })
-            }).collect();
+            let v = self
+                .places(l)
+                .into_iter()
+                .filter_map(|(i, q)| {
+                    let (name, on) = if i >= TOOL {
+                        (self.m.tools[i - TOOL].1, self.m.tools[i - TOOL].3)
+                    } else {
+                        (&rows[i].label[..], rows[i].enabled)
+                    };
+                    let q = if i >= TOOL { q } else { r(q.x, q.y, q.w, q.h) };
+                    let sub = i < TOOL && matches!(rows[i].kind, Kind::Sub(_));
+                    (!name.is_empty()).then(|| Item {
+                        on,
+                        focus: l.hot == Some(i),
+                        help: if i < TOOL { rows[i].keys.clone() } else { String::new() },
+                        selected: (i < TOOL && rows[i].checked).then_some(true),
+                        ..Item::new(
+                            &format!("m{i}"),
+                            0,
+                            Role::MenuItem,
+                            &if sub { format!("{name}, sub-menu") } else { name.into() },
+                            q,
+                        )
+                    })
+                })
+                .collect();
             publish(l.hwnd, "Menu", self.s, v);
         }
     }
@@ -410,7 +467,8 @@ impl Open<'_> {
             if self.m.kind == "new" {
                 match rep {
                     Reply::New(mut v) => {
-                        let mut seen: std::collections::HashSet<String> = rows.iter().map(|x| x.label.to_lowercase()).collect();
+                        let mut seen: std::collections::HashSet<String> =
+                            rows.iter().map(|x| x.label.to_lowercase()).collect();
                         v.retain(|x| matches!(x.kind, Kind::Sep) || seen.insert(x.label.to_lowercase()));
                         rows.retain(|x| !matches!(x.kind, Kind::Note));
                         rows.extend(v);
@@ -433,7 +491,10 @@ impl Open<'_> {
                 Reply::Rows(mut v) => {
                     // The same entry may exist twice, ours and a program's.
                     let ours: Vec<String> = rows.iter().filter(|x| x.live()).map(|x| x.label.to_lowercase()).collect();
-                    for x in v.iter_mut().filter(|x| matches!(x.kind, Kind::Ext(_)) && ours.contains(&x.label.to_lowercase())) {
+                    for x in v
+                        .iter_mut()
+                        .filter(|x| matches!(x.kind, Kind::Ext(_)) && ours.contains(&x.label.to_lowercase()))
+                    {
                         x.kind = Kind::Hidden;
                     }
                     if !v.is_empty() {
@@ -443,12 +504,16 @@ impl Open<'_> {
                     rows.extend(v);
                     self.keep = 0;
                 }
-                Reply::Fill(n, v) => if let Some(x) = rows.get_mut(self.ext_at + n) {
-                    x.kind = Kind::Sub(v);
-                },
-                Reply::Hide(n) => if let Some(x) = rows.get_mut(self.ext_at + n) {
-                    x.kind = Kind::Hidden;
-                },
+                Reply::Fill(n, v) => {
+                    if let Some(x) = rows.get_mut(self.ext_at + n) {
+                        x.kind = Kind::Sub(v);
+                    }
+                }
+                Reply::Hide(n) => {
+                    if let Some(x) = rows.get_mut(self.ext_at + n) {
+                        x.kind = Kind::Hidden;
+                    }
+                }
                 Reply::New(mut v) => {
                     let mut seen = std::collections::HashSet::new();
                     v.retain(|x| matches!(x.kind, Kind::Sep) || seen.insert(x.label.clone()));
@@ -461,7 +526,7 @@ impl Open<'_> {
                         if !a.is_empty() {
                             a.push(Row::sep());
                         }
-                        a.extend([ Row::new("Other programs", Kind::Sub(b))]);
+                        a.extend([Row::new("Other programs", Kind::Sub(b))]);
                     }
                     if a.is_empty() {
                         a.push(Row::new("No programs found", Kind::Note));
@@ -471,7 +536,8 @@ impl Open<'_> {
                 Reply::Done => {
                     self.keep = 0;
                     tidy(rows, self.ext_at);
-                    let n = rows[self.ext_at.min(rows.len())..].iter().map(|x| x.height() / ROW).sum::<f32>().ceil() as usize;
+                    let n = rows[self.ext_at.min(rows.len())..].iter().map(|x| x.height() / ROW).sum::<f32>().ceil()
+                        as usize;
                     SEEN.with(|s| s.borrow_mut().insert(self.m.kind.clone(), n));
                 }
             }
@@ -482,7 +548,10 @@ impl Open<'_> {
     }
 
     fn hit(&self, p: POINT) -> Option<(usize, Option<usize>)> {
-        let i = self.levels.iter().rposition(|l| p.x >= l.at.left && p.x < l.at.right && p.y >= l.at.top && p.y < l.at.bottom)?;
+        let i = self
+            .levels
+            .iter()
+            .rposition(|l| p.x >= l.at.left && p.x < l.at.right && p.y >= l.at.top && p.y < l.at.bottom)?;
         let l = &self.levels[i];
         let (x, y) = ((p.x - l.at.left) as f32 / self.s, (p.y - l.at.top) as f32 / self.s);
         Some((i, self.places(l).into_iter().find(|(_, q)| q.has(x, y)).map(|x| x.0)))
@@ -529,7 +598,12 @@ impl Open<'_> {
     fn step(&mut self, d: i32) {
         let i = self.levels.len() - 1;
         let l = &self.levels[i];
-        let live: Vec<usize> = self.places(l).iter().map(|p| p.0).filter(|&k| if k >= TOOL { self.m.tools[k - TOOL].3 } else { rows_at(&self.m.rows, &l.path)[k].live() }).collect();
+        let live: Vec<usize> = self
+            .places(l)
+            .iter()
+            .map(|p| p.0)
+            .filter(|&k| if k >= TOOL { self.m.tools[k - TOOL].3 } else { rows_at(&self.m.rows, &l.path)[k].live() })
+            .collect();
         if live.is_empty() {
             return;
         }
@@ -570,19 +644,22 @@ impl Open<'_> {
                     return Ok(self.choose(top));
                 }
             }
-            _ => if let Some(c) = char::from_u32(k.0 as u32).filter(char::is_ascii_alphanumeric) {
-                let c = c.to_ascii_lowercase();
-                let rows = rows_at(&self.m.rows, &self.levels[top].path);
-                let with: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].live() && rows[i].letter == Some(c)).collect();
-                let hot = self.levels[top].hot;
-                if let Some(&next) = with.iter().find(|&&i| Some(i) > hot).or(with.first()) {
-                    self.levels[top].hot = Some(next);
-                    DIRTY.set(true);
-                    if with.len() == 1 && !self.enter(top, true) {
-                        return Ok(self.choose(top));
+            _ => {
+                if let Some(c) = char::from_u32(k.0 as u32).filter(char::is_ascii_alphanumeric) {
+                    let c = c.to_ascii_lowercase();
+                    let rows = rows_at(&self.m.rows, &self.levels[top].path);
+                    let with: Vec<usize> =
+                        (0..rows.len()).filter(|&i| rows[i].live() && rows[i].letter == Some(c)).collect();
+                    let hot = self.levels[top].hot;
+                    if let Some(&next) = with.iter().find(|&&i| Some(i) > hot).or(with.first()) {
+                        self.levels[top].hot = Some(next);
+                        DIRTY.set(true);
+                        if with.len() == 1 && !self.enter(top, true) {
+                            return Ok(self.choose(top));
+                        }
                     }
                 }
-            },
+            }
         }
         Ok(None)
     }
@@ -599,7 +676,8 @@ fn tidy(rows: &mut [Row], from: usize) {
             _ => open = false,
         }
     }
-    if open && let Some(i) = (0..rows.len()).rev().find(|&i| !matches!(rows[i].kind, Kind::Hidden))
+    if open
+        && let Some(i) = (0..rows.len()).rev().find(|&i| !matches!(rows[i].kind, Kind::Hidden))
         && matches!(rows[i].kind, Kind::Sep)
     {
         rows[i].kind = Kind::Hidden;
@@ -708,7 +786,11 @@ pub fn show(owner: HWND, m: &mut Menu, pt: POINT, like: Gfx, t: Theme, log: bool
                         l.scroll = (l.scroll - (msg.wParam.0 >> 16) as i16 as f32 / 120.0 * 60.0).clamp(0.0, room);
                         DIRTY.set(true);
                     }
-                    (WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN | WM_LBUTTONDBLCLK, None) => {
+                    (
+                        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN
+                        | WM_NCMBUTTONDOWN | WM_LBUTTONDBLCLK,
+                        None,
+                    ) => {
                         // A click elsewhere closes the menu and then counts as usual.
                         unsafe {
                             let _ = PostMessageW(Some(msg.hwnd), msg.message, msg.wParam, msg.lParam);
@@ -730,7 +812,12 @@ pub fn show(owner: HWND, m: &mut Menu, pt: POINT, like: Gfx, t: Theme, log: bool
     if log {
         fn dump(v: &[Row], d: usize) {
             for x in v.iter().filter(|x| !matches!(x.kind, Kind::Hidden)) {
-                println!("{}{} {}", "    ".repeat(d + 1), if matches!(x.kind, Kind::Sep) { "---" } else { &x.label }, if x.enabled { "" } else { "(off)" });
+                println!(
+                    "{}{} {}",
+                    "    ".repeat(d + 1),
+                    if matches!(x.kind, Kind::Sep) { "---" } else { &x.label },
+                    if x.enabled { "" } else { "(off)" }
+                );
                 if let Kind::Sub(s) = &x.kind {
                     dump(s, d + 1);
                 }
@@ -757,7 +844,14 @@ mod tests {
         let k = |s: &str| Row::new(s, Kind::Path(s.into()));
         let mut v = vec![k("own"), Row::sep(), Row::sep(), k("a"), Row::sep(), Row::sep(), k("b"), Row::sep()];
         tidy(&mut v, 2);
-        let left: String = v.iter().filter_map(|x| match x.kind { Kind::Sep => Some('-'), Kind::Hidden => None, _ => Some('x') }).collect();
+        let left: String = v
+            .iter()
+            .filter_map(|x| match x.kind {
+                Kind::Sep => Some('-'),
+                Kind::Hidden => None,
+                _ => Some('x'),
+            })
+            .collect();
         assert_eq!(left, "x-x-x");
         let mut v = vec![k("own"), Row::sep()];
         tidy(&mut v, 2);

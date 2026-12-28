@@ -44,7 +44,16 @@ thread_local! {
 impl App {
     pub(super) fn grab_tab(&mut self, x: f32, y: f32) {
         let left = 8.0 + self.cur as f32 * (self.tab_w() + 2.0);
-        self.drag = Drag::Tab(Held { id: self.tabs[self.cur].id, off: x - left, start: (x, y), x, from: self.cur, moving: false, out: false, over: None });
+        self.drag = Drag::Tab(Held {
+            id: self.tabs[self.cur].id,
+            off: x - left,
+            start: (x, y),
+            x,
+            from: self.cur,
+            moving: false,
+            out: false,
+            over: None,
+        });
     }
 
     pub(super) fn drag_tab(&mut self, x: f32, y: f32) {
@@ -69,7 +78,9 @@ impl App {
         h.out = y < -SLACK || y > TITLE_H + SLACK || x < -SLACK || x > cw + SLACK;
         let over = if h.out { strip_under(pt, &[]).filter(|w| *w != self.hwnd.0 as isize) } else { None };
         let was = std::mem::replace(&mut h.over, over);
-        if was != over && let Some(w) = was {
+        if was != over
+            && let Some(w) = was
+        {
             tell(w, None);
         }
         if let Some(w) = over {
@@ -176,7 +187,8 @@ pub fn pack(t: &Tab, room: usize) -> String {
 }
 
 pub fn unpack(s: &str, id: u64) -> Option<Tab> {
-    let all = |k: &str| s.lines().filter_map(|l| l.split_once('\t').filter(|x| x.0 == k).map(|x| x.1)).collect::<Vec<_>>();
+    let all =
+        |k: &str| s.lines().filter_map(|l| l.split_once('\t').filter(|x| x.0 == k).map(|x| x.1)).collect::<Vec<_>>();
     let one = |k: &str| all(k).first().copied();
     let mut t = Tab::new(id, Loc::new(one("path").filter(|p| !p.is_empty())?), Look::parse(one("look")?)?);
     let steps = |k: &str| all(k).into_iter().rev().map(Loc::new).collect::<Vec<_>>();
@@ -209,14 +221,23 @@ fn strip_under(pt: POINT, skip: &[HWND]) -> Option<isize> {
         while let Some(w) = next {
             next = GetWindow(w, GW_HWNDNEXT).ok();
             let mut q = RECT::default();
-            if skip.contains(&w) || Some(w) == ghost || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || GetWindowRect(w, &mut q).is_err() || !PtInRect(&q, pt).as_bool() {
+            if skip.contains(&w)
+                || Some(w) == ghost
+                || !IsWindowVisible(w).as_bool()
+                || IsIconic(w).as_bool()
+                || GetWindowRect(w, &mut q).is_err()
+                || !PtInRect(&q, pt).as_bool()
+            {
                 continue;
             }
             // Leave out what is not really there: the wide invisible border,
             // windows on other desktops, and overlays that let clicks through.
             let mut gone = 0u32;
             let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut gone as *mut _ as _, 4);
-            let seen = DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_err() || PtInRect(&q, pt).as_bool();
+            let seen =
+                DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32)
+                    .is_err()
+                    || PtInRect(&q, pt).as_bool();
             if gone != 0 || !seen || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0 {
                 continue;
             }
@@ -224,7 +245,9 @@ fn strip_under(pt: POINT, skip: &[HWND]) -> Option<isize> {
             let n = GetClassNameW(w, &mut b) as usize;
             let mut p = pt;
             let _ = ScreenToClient(w, &mut p);
-            return (String::from_utf16_lossy(&b[..n]) == "SwiftExplorer" && p.y as f32 <= TITLE_H * GetDpiForWindow(w) as f32 / 96.0).then_some(w.0 as isize);
+            return (String::from_utf16_lossy(&b[..n]) == "SwiftExplorer"
+                && p.y as f32 <= TITLE_H * GetDpiForWindow(w) as f32 / 96.0)
+                .then_some(w.0 as isize);
         }
     }
     None
@@ -235,7 +258,9 @@ pub(super) fn hand_over(hwnd: HWND, to: isize, pt: POINT) {
     let Some((id, text)) = with(|a| {
         let t = &a.tabs[a.cur];
         (t.id, format!("at\t{},{}\n{}", pt.x, pt.y, pack(t, 200_000)))
-    }) else { return };
+    }) else {
+        return;
+    };
     let to = HWND(to as _);
     let data = COPYDATASTRUCT { dwData: MOVE_TAB, cbData: text.len() as u32, lpData: text.as_ptr() as _ };
     let mut got = 0;
@@ -243,7 +268,15 @@ pub(super) fn hand_over(hwnd: HWND, to: isize, pt: POINT) {
         let mut pid = 0;
         GetWindowThreadProcessId(to, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
-        SendMessageTimeoutW(to, WM_COPYDATA, WPARAM(hwnd.0 as usize), LPARAM(&data as *const _ as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut got));
+        SendMessageTimeoutW(
+            to,
+            WM_COPYDATA,
+            WPARAM(hwnd.0 as usize),
+            LPARAM(&data as *const _ as isize),
+            SMTO_ABORTIFHUNG,
+            3000,
+            Some(&mut got),
+        );
     }
     if got == 1 {
         with(|a| a.drop_moved(id));
@@ -262,7 +295,14 @@ pub(super) fn receive(h: HWND, l: LPARAM) -> bool {
         }
         String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize)).into_owned()
     };
-    let Some((x, y)) = text.lines().next().and_then(|t| t.strip_prefix("at\t")?.split_once(',')).and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))) else { return false };
+    let Some((x, y)) = text
+        .lines()
+        .next()
+        .and_then(|t| t.strip_prefix("at\t")?.split_once(','))
+        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+    else {
+        return false;
+    };
     let mut p = POINT { x, y };
     unsafe {
         let _ = ScreenToClient(h, &mut p);
@@ -294,7 +334,8 @@ pub(super) fn tear_off(hwnd: HWND, pt: POINT, off: f32) {
         let y = (pt.y - (24.0 * scale) as i32).clamp(m.rcWork.top, (m.rcWork.bottom - 100).max(m.rcWork.top));
         format!("{},{y},{},{}", pt.x - ((off + 8.0) * scale) as i32 - edge, q.right - q.left, q.bottom - q.top)
     };
-    let done = std::env::current_exe().and_then(|e| std::process::Command::new(e).args(["--tab", &place, &text]).spawn());
+    let done =
+        std::env::current_exe().and_then(|e| std::process::Command::new(e).args(["--tab", &place, &text]).spawn());
     with(|a| match done {
         Ok(_) => a.drop_moved(id),
         Err(e) => a.tab().note = format!("The tab could not get its own window: {e}"),
@@ -334,18 +375,53 @@ pub(super) fn ghost(hwnd: HWND, at: Option<POINT>) {
             unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 unsafe { DefWindowProcW(h, m, w, l) }
             }
-            let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(plain), hInstance: inst.into(), lpszClassName: w!("SwiftGhost"), ..Default::default() };
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(plain),
+                hInstance: inst.into(),
+                lpszClassName: w!("SwiftGhost"),
+                ..Default::default()
+            };
             RegisterClassExW(&wc);
-            let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, w!("SwiftGhost"), w!(""), WS_POPUP, 0, 0, w, t, Some(hwnd), None, Some(inst.into()), None) else { return };
+            let Ok(h) = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                w!("SwiftGhost"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                w,
+                t,
+                Some(hwnd),
+                None,
+                Some(inst.into()),
+                None,
+            ) else {
+                return;
+            };
             let round = DWMWCP_ROUND;
             let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
             let thumb = DwmRegisterThumbnail(h, hwnd).unwrap_or(0);
-            let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY, rcDestination: RECT { left: 0, top: 0, right: w, bottom: t }, fVisible: true.into(), fSourceClientAreaOnly: true.into(), ..Default::default() };
+            let p = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_SOURCECLIENTAREAONLY,
+                rcDestination: RECT { left: 0, top: 0, right: w, bottom: t },
+                fVisible: true.into(),
+                fSourceClientAreaOnly: true.into(),
+                ..Default::default()
+            };
             let _ = DwmUpdateThumbnailProperties(thumb, &p);
             GHOST.set(Some((h, thumb)));
         }
         if let Some((h, _)) = GHOST.with_borrow(|g| *g) {
-            let _ = SetWindowPos(h, Some(HWND_TOPMOST), pt.x + (14.0 * k) as i32, pt.y + (18.0 * k) as i32, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                h,
+                Some(HWND_TOPMOST),
+                pt.x + (14.0 * k) as i32,
+                pt.y + (18.0 * k) as i32,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 }
@@ -367,7 +443,12 @@ pub(super) fn move_window(hwnd: HWND) {
         let _ = GetCursorPos(&mut pt);
         let was = place();
         MOVING.set(Some(None));
-        SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM((SC_MOVE | HTCAPTION) as usize)), Some(LPARAM((pt.y as i16 as u16 as isize) << 16 | pt.x as i16 as u16 as isize)));
+        SendMessageW(
+            hwnd,
+            WM_SYSCOMMAND,
+            Some(WPARAM((SC_MOVE | HTCAPTION) as usize)),
+            Some(LPARAM((pt.y as i16 as u16 as isize) << 16 | pt.x as i16 as u16 as isize)),
+        );
         let over = MOVING.take().flatten();
         see_through(hwnd, false);
         let Some(to) = over else { return };
@@ -420,7 +501,8 @@ mod tests {
     use super::*;
     #[test]
     fn tab_as_text() {
-        let look = Look { cols: None, view: View::Tiles, sort: SortBy::Size, desc: true, then: None, group: GroupBy::Type };
+        let look =
+            Look { cols: None, view: View::Tiles, sort: SortBy::Size, desc: true, then: None, group: GroupBy::Type };
         let mut t = Tab::new(1, Loc::new(r"C:\a b\ü, ='%"), look.clone());
         t.back = [THIS_PC, r"C:\", r"C:\a b"].map(Loc::new).into();
         t.fwd = vec![Loc::new(r"\\srv\share\x")];

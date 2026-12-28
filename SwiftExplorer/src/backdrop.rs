@@ -28,7 +28,10 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{BOOL, BSTR, Error, Interface, PCWSTR, Result, implement, w};
 
-const PICTURES: &[&str] = &[".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".dib", ".tif", ".tiff", ".heic", ".heif", ".avif", ".webp", ".jxr", ".wdp"];
+const PICTURES: &[&str] = &[
+    ".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".dib", ".tif", ".tiff", ".heic", ".heif", ".avif", ".webp", ".jxr",
+    ".wdp",
+];
 const MOVING: &[&str] = &[".mp4", ".m4v", ".mov", ".wmv", ".webm", ".mkv", ".avi", ".gif"];
 /// `ext` with its dot, in small letters.
 pub fn is_picture(ext: &str) -> bool {
@@ -42,7 +45,14 @@ fn ext_of(p: &str) -> String {
 }
 
 /// How a picture fills the screen, in the order of Windows' own list.
-pub const FITS: [(&str, DESKTOP_WALLPAPER_POSITION); 6] = [("&Fill", DWPOS_FILL), ("F&it", DWPOS_FIT), ("&Stretch", DWPOS_STRETCH), ("&Tile", DWPOS_TILE), ("&Centre", DWPOS_CENTER), ("S&pan", DWPOS_SPAN)];
+pub const FITS: [(&str, DESKTOP_WALLPAPER_POSITION); 6] = [
+    ("&Fill", DWPOS_FILL),
+    ("F&it", DWPOS_FIT),
+    ("&Stretch", DWPOS_STRETCH),
+    ("&Tile", DWPOS_TILE),
+    ("&Centre", DWPOS_CENTER),
+    ("S&pan", DWPOS_SPAN),
+];
 
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -62,7 +72,9 @@ pub fn screens() -> Vec<Screen> {
             let mut i = MONITORINFOEXW::default();
             i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
             let mut d = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-            if GetMonitorInfoW(m, &mut i as *mut _ as _).as_bool() && EnumDisplayDevicesW(PCWSTR(i.szDevice.as_ptr()), 0, &mut d, EDD_GET_DEVICE_INTERFACE_NAME).as_bool() {
+            if GetMonitorInfoW(m, &mut i as *mut _ as _).as_bool()
+                && EnumDisplayDevicesW(PCWSTR(i.szDevice.as_ptr()), 0, &mut d, EDD_GET_DEVICE_INTERFACE_NAME).as_bool()
+            {
                 let n = d.DeviceID.iter().position(|&c| c == 0).unwrap_or(0);
                 v.push(Screen { id: String::from_utf16_lossy(&d.DeviceID[..n]), rect: i.monitorInfo.rcMonitor });
             }
@@ -90,7 +102,9 @@ pub fn set_picture(files: &[String], screen: Option<&str>) -> Result<()> {
     if let Some(h) = there() {
         unsafe { SendMessageTimeoutW(h, EXPECT, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None) };
     }
-    unsafe { d.SetWallpaper(id.as_ref().map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr())), PCWSTR(wide(first).as_ptr()))? };
+    unsafe {
+        d.SetWallpaper(id.as_ref().map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr())), PCWSTR(wide(first).as_ptr()))?
+    };
     forget(screen)
 }
 pub fn set_fit(i: usize) -> Result<()> {
@@ -154,11 +168,33 @@ pub fn list(cancel: &AtomicBool) -> (Listing, Vec<VirtualItem>) {
             return;
         }
         let name: Vec<u16> = p.file_name().unwrap_or_default().to_string_lossy().encode_utf16().collect();
-        l.push(&name, Entry { attrs: m.file_attributes(), size: m.len(), modified: m.last_write_time() as i64, created: m.creation_time() as i64, ..Default::default() });
-        v.push(VirtualItem { pidl: Pidl(std::ptr::null_mut()), parse: full, is_fs: true, folder: false, type_name: group.into(), space: None, props: vec![], pinned: false });
+        l.push(
+            &name,
+            Entry {
+                attrs: m.file_attributes(),
+                size: m.len(),
+                modified: m.last_write_time() as i64,
+                created: m.creation_time() as i64,
+                ..Default::default()
+            },
+        );
+        v.push(VirtualItem {
+            pidl: Pidl(std::ptr::null_mut()),
+            parse: full,
+            is_fs: true,
+            folder: false,
+            type_name: group.into(),
+            space: None,
+            props: vec![],
+            pinned: false,
+        });
     };
     for i in 0..5 {
-        if let Some(p) = crate::replace::read(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers", &format!("BackgroundHistoryPath{i}")).map(PathBuf::from)
+        if let Some(p) = crate::replace::read(
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers",
+            &format!("BackgroundHistoryPath{i}"),
+        )
+        .map(PathBuf::from)
             && is_picture(&ext_of(&p.to_string_lossy()))
             && let Ok(m) = std::fs::metadata(&p)
         {
@@ -181,7 +217,17 @@ pub fn list(cancel: &AtomicBool) -> (Listing, Vec<VirtualItem>) {
                     todo.push((p, depth + 1));
                 } else if m.file_attributes() & 6 == 0 && (is_picture(&x) || is_moving(&x)) {
                     left -= 1;
-                    add(p, m, if !own { GROUPS[3] } else if is_moving(&x) { GROUPS[2] } else { GROUPS[1] });
+                    add(
+                        p,
+                        m,
+                        if !own {
+                            GROUPS[3]
+                        } else if is_moving(&x) {
+                            GROUPS[2]
+                        } else {
+                            GROUPS[1]
+                        },
+                    );
                 }
             }
         }
@@ -205,13 +251,22 @@ fn list_path() -> Option<PathBuf> {
 }
 /// Screen and file, one pair to a line.
 fn parse(s: &str) -> Vec<(String, String)> {
-    s.lines().filter_map(|l| l.split_once('\t')).filter(|x| !x.0.is_empty() && !x.1.is_empty()).map(|(a, b)| (a.into(), b.into())).collect()
+    s.lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|x| !x.0.is_empty() && !x.1.is_empty())
+        .map(|(a, b)| (a.into(), b.into()))
+        .collect()
 }
 pub fn playing() -> Vec<(String, String)> {
     list_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| parse(&s)).unwrap_or_default()
 }
 /// The list with one entry changed. `file`: None takes it away.
-fn changed(mut v: Vec<(String, String)>, screens: &[String], screen: Option<&str>, file: Option<&str>) -> Vec<(String, String)> {
+fn changed(
+    mut v: Vec<(String, String)>,
+    screens: &[String],
+    screen: Option<&str>,
+    file: Option<&str>,
+) -> Vec<(String, String)> {
     let Some(s) = screen else { return file.map(|f| (ALL.to_string(), f.to_string())).into_iter().collect() };
     // What was for every screen stays on the others.
     if let Some(f) = v.iter().find(|x| x.0 == ALL).map(|x| x.1.clone()) {
@@ -226,7 +281,10 @@ fn save(v: &[(String, String)]) -> Result<()> {
     if v.is_empty() {
         let _ = std::fs::remove_file(&p);
         let _ = crate::replace::at_sign_in(RUN_NAME, None);
-        return Ok(tell(WM_CLOSE));
+        return {
+            tell(WM_CLOSE);
+            Ok(())
+        };
     }
     let _ = std::fs::create_dir_all(p.parent().unwrap());
     std::fs::write(&p, v.iter().map(|(a, b)| format!("{a}\t{b}\n")).collect::<String>())?;
@@ -319,7 +377,9 @@ struct Heard {
 impl IMFMediaEngineNotify_Impl for Heard_Impl {
     fn EventNotify(&self, event: u32, _: usize, _: u32) -> Result<()> {
         // Comes on another thread.
-        if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 as u32 || event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 as u32 {
+        if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 as u32
+            || event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 as u32
+        {
             let _ = unsafe { PostMessageW(Some(HWND(self.h as _)), READY, WPARAM(0), LPARAM(0)) };
         }
         Ok(())
@@ -343,7 +403,8 @@ impl Video {
             if let Ok(m) = manager() {
                 a.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &m)?;
             }
-            let f: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+            let f: IMFMediaEngineClassFactory =
+                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let engine: IMFMediaEngineEx = f.CreateInstance(0, &a)?.cast()?;
             engine.SetMuted(true)?;
             engine.SetLoop(true)?;
@@ -361,7 +422,8 @@ impl Video {
             }
             let (l, t) = cut(vw as f32 / vh as f32, w as f32 / h as f32);
             let src = MFVideoNormalizedRect { left: l, top: t, right: 1.0 - l, bottom: 1.0 - t };
-            let _ = self.engine.UpdateVideoStream(Some(&src), Some(&RECT { left: 0, top: 0, right: w, bottom: h }), None);
+            let _ =
+                self.engine.UpdateVideoStream(Some(&src), Some(&RECT { left: 0, top: 0, right: w, bottom: h }), None);
         }
     }
 }
@@ -380,8 +442,30 @@ fn manager() -> Result<IMFDXGIDeviceManager> {
     unsafe {
         let mut dev: Option<ID3D11Device> = None;
         for kind in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
-            if D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_ok()
-                || D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, None).is_ok()
+            if D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev),
+                None,
+                None,
+            )
+            .is_ok()
+                || D3D11CreateDevice(
+                    None,
+                    kind,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    None,
+                )
+                .is_ok()
             {
                 break;
             }
@@ -418,19 +502,51 @@ impl Gif {
     fn new(h: HWND, file: &str, w: u32, hgt: u32) -> Result<Gif> {
         unsafe {
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let dec = wic.CreateDecoderFromFilename(PCWSTR(wide(file).as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+            let dec = wic.CreateDecoderFromFilename(
+                PCWSTR(wide(file).as_ptr()),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )?;
             let mut size = (0, 0);
             dec.GetFrame(0)?.GetSize(&mut size.0, &mut size.1)?;
             if let Ok(m) = dec.GetMetadataQueryReader() {
-                size = (number(&m, w!("/logscrdesc/Width")).unwrap_or(size.0), number(&m, w!("/logscrdesc/Height")).unwrap_or(size.1));
+                size = (
+                    number(&m, w!("/logscrdesc/Width")).unwrap_or(size.0),
+                    number(&m, w!("/logscrdesc/Height")).unwrap_or(size.1),
+                );
             }
             let f: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let hw = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: h, pixelSize: D2D_SIZE_U { width: w, height: hgt }, presentOptions: D2D1_PRESENT_OPTIONS_NONE };
-            let target = f.CreateHwndRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() }, &hw)?;
-            let kind = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 };
+            let hw = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd: h,
+                pixelSize: D2D_SIZE_U { width: w, height: hgt },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            let target = f.CreateHwndRenderTarget(
+                &D2D1_RENDER_TARGET_PROPERTIES { dpiX: 96.0, dpiY: 96.0, ..Default::default() },
+                &hw,
+            )?;
+            let kind = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
             let bmp = target.CreateBitmap(D2D_SIZE_U { width: size.0, height: size.1 }, None, 0, &kind)?;
             let count = dec.GetFrameCount()?;
-            Ok(Gif { wic, dec, count, next: 0, size, canvas: vec![0; (size.0 * size.1 * 4) as usize], after: After::Keep, target, bmp })
+            Ok(Gif {
+                wic,
+                dec,
+                count,
+                next: 0,
+                size,
+                canvas: vec![0; (size.0 * size.1 * 4) as usize],
+                after: After::Keep,
+                target,
+                bmp,
+            })
         }
     }
     /// Show the next picture; how long it stays, in milliseconds.
@@ -451,9 +567,17 @@ impl Gif {
             let f = self.dec.GetFrame(self.next)?;
             let m = f.GetMetadataQueryReader()?;
             let n = |k| number(&m, k).unwrap_or(0);
-            let (x, y, wait, end) = (n(w!("/imgdesc/Left")), n(w!("/imgdesc/Top")), n(w!("/grctlext/Delay")), n(w!("/grctlext/Disposal")));
+            let (x, y, wait, end) =
+                (n(w!("/imgdesc/Left")), n(w!("/imgdesc/Top")), n(w!("/grctlext/Delay")), n(w!("/grctlext/Disposal")));
             let c = self.wic.CreateFormatConverter()?;
-            c.Initialize(&f, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom)?;
+            c.Initialize(
+                &f,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None::<&IWICPalette>,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )?;
             let (mut fw, mut fh) = (0, 0);
             c.GetSize(&mut fw, &mut fh)?;
             let mut px = vec![0u8; (fw * fh * 4) as usize];
@@ -478,7 +602,10 @@ impl Gif {
             let (w, h) = (self.size.0 as f32, self.size.1 as f32);
             self.target.BeginDraw();
             self.target.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }));
-            let (src, dst) = (D2D_RECT_F { left: l * w, top: t * h, right: w - l * w, bottom: h - t * h }, D2D_RECT_F { left: 0.0, top: 0.0, right: s.width, bottom: s.height });
+            let (src, dst) = (
+                D2D_RECT_F { left: l * w, top: t * h, right: w - l * w, bottom: h - t * h },
+                D2D_RECT_F { left: 0.0, top: 0.0, right: s.width, bottom: s.height },
+            );
             self.target.DrawBitmap(&self.bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, Some(&src));
             self.target.EndDraw(None, None)
         }
@@ -520,9 +647,26 @@ impl Stage {
             let mut p = [POINT { x: rect.left, y: rect.top }];
             MapWindowPoints(None, Some(parent), &mut p);
             let (w, hgt) = (rect.right - rect.left, rect.bottom - rect.top);
-            let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("SwiftExplorerStage"), w!(""), WS_CHILD, p[0].x, p[0].y, w, hgt, Some(parent), None, Some(inst.into()), None)?;
+            let h = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("SwiftExplorerStage"),
+                w!(""),
+                WS_CHILD,
+                p[0].x,
+                p[0].y,
+                w,
+                hgt,
+                Some(parent),
+                None,
+                Some(inst.into()),
+                None,
+            )?;
             SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA)?;
-            let made = if ext_of(file) == ".gif" { Gif::new(h, file, w as u32, hgt as u32).map(Player::Gif) } else { Video::new(h, file).map(Player::Video) };
+            let made = if ext_of(file) == ".gif" {
+                Gif::new(h, file, w as u32, hgt as u32).map(Player::Gif)
+            } else {
+                Video::new(h, file).map(Player::Video)
+            };
             let player = made.inspect_err(|_| drop(DestroyWindow(h)))?;
             SetWindowPos(h, Some(under.unwrap_or(HWND_TOP)), p[0].x, p[0].y, w, hgt, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
             let mut s = Stage { h, rect, player: Some(player), still: false };
@@ -575,9 +719,12 @@ thread_local! {
 
 /// Picture, colour, slide show or Spotlight, and which picture.
 fn native() -> String {
-    let kind = crate::replace::number(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers", "BackgroundType");
+    let kind =
+        crate::replace::number(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers", "BackgroundType");
     let mut b = [0u16; 600];
-    let _ = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, b.len() as u32, Some(b.as_mut_ptr() as _), Default::default()) };
+    let _ = unsafe {
+        SystemParametersInfoW(SPI_GETDESKWALLPAPER, b.len() as u32, Some(b.as_mut_ptr() as _), Default::default())
+    };
     let n = b.iter().position(|&c| c == 0).unwrap_or(0);
     format!("{}|{}", kind.unwrap_or(0), String::from_utf16_lossy(&b[..n]))
 }
@@ -606,7 +753,8 @@ impl Show {
         let over = if all { vec![] } else { big_windows() };
         for s in &mut self.stages {
             let r = work_area(&s.rect);
-            let hidden = over.iter().any(|o| o.left <= r.left && o.top <= r.top && o.right >= r.right && o.bottom >= r.bottom);
+            let hidden =
+                over.iter().any(|o| o.left <= r.left && o.top <= r.top && o.right >= r.right && o.bottom >= r.bottom);
             s.rest(all || hidden);
         }
     }
@@ -623,14 +771,23 @@ fn big_windows() -> Vec<RECT> {
         unsafe {
             let v = &mut *(l.0 as *mut Vec<RECT>);
             let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
-            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || ex.contains(WS_EX_TRANSPARENT) || ex.contains(WS_EX_TOOLWINDOW) {
+            if !IsWindowVisible(h).as_bool()
+                || IsIconic(h).as_bool()
+                || ex.contains(WS_EX_TRANSPARENT)
+                || ex.contains(WS_EX_TOOLWINDOW)
+            {
                 return true.into();
             }
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
             let c = crate::handover::class_of(h);
             let mut r = RECT::default();
-            if cloaked == 0 && c != "Progman" && c != "WorkerW" && GetWindowRect(h, &mut r).is_ok() && r.right - r.left > 600 {
+            if cloaked == 0
+                && c != "Progman"
+                && c != "WorkerW"
+                && GetWindowRect(h, &mut r).is_ok()
+                && r.right - r.left > 600
+            {
                 v.push(r);
             }
             true.into()
@@ -678,7 +835,11 @@ fn again() {
 
 unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let with = |f: &dyn Fn(&mut Show)| {
-        SHOW.with(|s| if let Ok(mut s) = s.try_borrow_mut() { f(&mut s) });
+        SHOW.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                f(&mut s)
+            }
+        });
     };
     unsafe {
         match m {
@@ -709,7 +870,8 @@ unsafe extern "system" fn main_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LR
             // now. A slide show or Spotlight moves on by itself and means nothing.
             WM_SETTINGCHANGE if w.0 as u32 == SPI_SETDESKWALLPAPER.0 => {
                 let now = native();
-                let other = SHOW.with(|s| s.try_borrow().is_ok_and(|s| !s.native.is_empty() && s.native != now)) && (now.starts_with("0|") || now.starts_with("1|"));
+                let other = SHOW.with(|s| s.try_borrow().is_ok_and(|s| !s.native.is_empty() && s.native != now))
+                    && (now.starts_with("0|") || now.starts_with("1|"));
                 if other {
                     let _ = forget(None);
                 }
@@ -732,9 +894,23 @@ pub fn run() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         shell::com_init();
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(stage_proc), hInstance: inst.into(), lpszClassName: w!("SwiftExplorerStage"), ..Default::default() });
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_proc), hInstance: inst.into(), lpszClassName: CLASS, ..Default::default() });
-        let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None) else { return };
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(stage_proc),
+            hInstance: inst.into(),
+            lpszClassName: w!("SwiftExplorerStage"),
+            ..Default::default()
+        });
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(main_proc),
+            hInstance: inst.into(),
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let Ok(h) =
+            CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None)
+        else {
+            return;
+        };
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // At sign-in the desktop may not be there yet.
         for _ in 0..60 {

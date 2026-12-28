@@ -48,17 +48,47 @@ fn version() -> Vec<u8> {
     let v = std::env::var("CARGO_PKG_VERSION").unwrap();
     let n: Vec<u32> = v.split('.').map(|x| x.parse().unwrap_or(0)).collect();
     let mut fixed = vec![];
-    for x in [0xfeef04bd, 0x10000, n[0] << 16 | n[1], n[2] << 16, n[0] << 16 | n[1], n[2] << 16, 0x3f, 0, 0x40004, 1, 0, 0, 0u32] {
+    for x in [
+        0xfeef04bd,
+        0x10000,
+        n[0] << 16 | n[1],
+        n[2] << 16,
+        n[0] << 16 | n[1],
+        n[2] << 16,
+        0x3f,
+        0,
+        0x40004,
+        1,
+        0,
+        0,
+        0u32,
+    ] {
         fixed.extend(x.to_le_bytes());
     }
-    let text = [("FileDescription", "SwiftExplorer"), ("ProductName", "SwiftExplorer"), ("InternalName", "swiftexplorer"), ("OriginalFilename", "swiftexplorer.exe"), ("FileVersion", &v), ("ProductVersion", &v)];
-    let strings: Vec<Vec<u8>> = text.iter().map(|(k, v)| {
-        let w: Vec<u16> = v.encode_utf16().chain([0]).collect();
-        block(k, w.len() as u16, 1, &w.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>(), &[])
-    }).collect();
+    let text = [
+        ("FileDescription", "SwiftExplorer"),
+        ("ProductName", "SwiftExplorer"),
+        ("InternalName", "swiftexplorer"),
+        ("OriginalFilename", "swiftexplorer.exe"),
+        ("FileVersion", &v),
+        ("ProductVersion", &v),
+    ];
+    let strings: Vec<Vec<u8>> = text
+        .iter()
+        .map(|(k, v)| {
+            let w: Vec<u16> = v.encode_utf16().chain([0]).collect();
+            block(k, w.len() as u16, 1, &w.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>(), &[])
+        })
+        .collect();
     let table = block("040904b0", 0, 1, &[], &strings);
     let var = block("Translation", 4, 0, &[0x09, 0x04, 0xb0, 0x04], &[]);
-    block("VS_VERSION_INFO", fixed.len() as u16, 0, &fixed, &[block("StringFileInfo", 0, 1, &[], &[table]), block("VarFileInfo", 0, 1, &[], &[var])])
+    block(
+        "VS_VERSION_INFO",
+        fixed.len() as u16,
+        0,
+        &fixed,
+        &[block("StringFileInfo", 0, 1, &[], &[table]), block("VarFileInfo", 0, 1, &[], &[var])],
+    )
 }
 fn block(key: &str, len: u16, text: u16, value: &[u8], kids: &[Vec<u8>]) -> Vec<u8> {
     let mut b = vec![0, 0];

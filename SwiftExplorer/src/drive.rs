@@ -87,7 +87,11 @@ impl Drive {
             }
         }
         if let Some((used, all)) = self.space {
-            v.push(if all > 0 { format!("{} used of {} ({}%)", size(used), size(all), used * 100 / all) } else { format!("{} used", size(used)) });
+            v.push(if all > 0 {
+                format!("{} used of {} ({}%)", size(used), size(all), used * 100 / all)
+            } else {
+                format!("{} used", size(used))
+            });
         }
         v
     }
@@ -112,7 +116,11 @@ fn raw(words: &[&str]) -> Result<String, String> {
     if words.iter().any(|w| w.contains(['\t', '\n', '\r'])) {
         return Err("This name can't be sent to SwiftDrive.".into());
     }
-    let name = format!(r"\\.\pipe\SwiftDrive.{}{}", std::env::var("USERNAME").unwrap_or_default(), std::env::var("SWIFTDRIVE_PIPE").unwrap_or_default());
+    let name = format!(
+        r"\\.\pipe\SwiftDrive.{}{}",
+        std::env::var("USERNAME").unwrap_or_default(),
+        std::env::var("SWIFTDRIVE_PIPE").unwrap_or_default()
+    );
     let mut tries = 0;
     let mut f = loop {
         // SECURITY_IDENTIFICATION: the program behind the pipe may not act as us.
@@ -121,12 +129,19 @@ fn raw(words: &[&str]) -> Result<String, String> {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            r => break r.map_err(|e| if e.raw_os_error() == Some(2) { "SwiftDrive is not running.".into() } else { e.to_string() })?,
+            r => {
+                break r.map_err(|e| {
+                    if e.raw_os_error() == Some(2) { "SwiftDrive is not running.".into() } else { e.to_string() }
+                })?;
+            }
         }
     };
     f.write_all(format!("{}\n", words.join("\t")).as_bytes()).map_err(|e| e.to_string())?;
     let (mut b, mut c) = (Vec::new(), [0; 16384]);
-    while let Ok(n) = f.read(&mut c) && n > 0 && b.len() < 4 << 20 {
+    while let Ok(n) = f.read(&mut c)
+        && n > 0
+        && b.len() < 4 << 20
+    {
         b.extend(&c[..n]);
     }
     Ok(String::from_utf8_lossy(&b).into_owned())
@@ -150,7 +165,12 @@ fn parse(s: &str) -> Drive {
         text: t("text"),
         held: n("held").unwrap_or(0),
         readonly: n("readonly") == Some(1),
-        copying: (n("copying") == Some(1)).then(|| Copying { files: n("copy files").unwrap_or(0), bytes: n("copy bytes").unwrap_or(0), left: n("copy files left").zip(n("copy bytes left")), seconds: n("copy seconds left") }),
+        copying: (n("copying") == Some(1)).then(|| Copying {
+            files: n("copy files").unwrap_or(0),
+            bytes: n("copy bytes").unwrap_or(0),
+            left: n("copy files left").zip(n("copy bytes left")),
+            seconds: n("copy seconds left"),
+        }),
         ..Default::default()
     }
 }
@@ -167,7 +187,11 @@ fn mark(m: &mut HashMap<String, (CloudState, String)>, root: &str, rel: &str, s:
         if m.get(&k).is_none_or(|x| x.0 < s) {
             m.insert(k, (s, text));
         }
-        text = if s == CloudState::Error { "Something inside can't be synced".into() } else { "Something inside is being synced".into() };
+        text = if s == CloudState::Error {
+            "Something inside can't be synced".into()
+        } else {
+            "Something inside is being synced".into()
+        };
         match at.rsplit_once('\\') {
             Some((d, _)) => at = d,
             None => return,
@@ -193,19 +217,32 @@ impl Follower {
         let (turn, was) = (self.round, std::mem::take(&mut self.last));
         self.round += 1;
         let mut d = parse(&s);
-        let many = s.lines().find_map(|l| l.strip_prefix("problems\t")).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        let many =
+            s.lines().find_map(|l| l.strip_prefix("problems\t")).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
         d.problems = if many == 0 {
             vec![]
         } else if many == was.problems.len() && turn % 5 != 0 {
             was.problems
         } else {
-            raw(&["problems"]).unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(p, w)| (p.into(), w.into())).collect()
+            raw(&["problems"])
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(p, w)| (p.into(), w.into()))
+                .collect()
         };
-        d.recent = if turn % 3 != 0 { was.recent } else {
-            raw(&["activity"]).unwrap_or_default().lines().take(12).filter_map(|l| {
-                let mut w = l.splitn(3, '\t').skip(1);
-                Some((w.next()?.into(), full(&d.root, w.next()?)))
-            }).collect()
+        d.recent = if turn % 3 != 0 {
+            was.recent
+        } else {
+            raw(&["activity"])
+                .unwrap_or_default()
+                .lines()
+                .take(12)
+                .filter_map(|l| {
+                    let mut w = l.splitn(3, '\t').skip(1);
+                    Some((w.next()?.into(), full(&d.root, w.next()?)))
+                })
+                .collect()
         };
         for (p, why) in &d.problems {
             mark(&mut d.marks, &d.root, p, CloudState::Error, &format!("Can't be synced: {why}"));
@@ -214,20 +251,37 @@ impl Follower {
         if !self.old && turn % 10 == 0 {
             match ask(&["drive"]) {
                 Ok(s) => {
-                    let n = |k: &str| s.lines().find_map(|l| l.split_once('\t').filter(|x| x.0 == k)).and_then(|x| x.1.parse::<u64>().ok());
+                    let n = |k: &str| {
+                        s.lines()
+                            .find_map(|l| l.split_once('\t').filter(|x| x.0 == k))
+                            .and_then(|x| x.1.parse::<u64>().ok())
+                    };
                     d.space = n("used").map(|u| (u, n("total").unwrap_or(0)));
                 }
                 // Built before these were added.
                 Err(e) => self.old = e == "unknown request",
             }
         }
-        if !self.old && d.state == "syncing" && let Ok(s) = ask(&["moves"]) {
+        if !self.old
+            && d.state == "syncing"
+            && let Ok(s) = ask(&["moves"])
+        {
             for l in s.lines() {
                 let w: Vec<&str> = l.splitn(4, '\t').collect();
                 let [way, done, size, rel] = w[..] else { continue };
                 let (done, size) = (done.parse::<u64>().unwrap_or(0), size.parse::<u64>().unwrap_or(0));
-                let part = if size > 0 { format!(", {}% of {}", (done.min(size)) * 100 / size, crate::engine::format_bytes(size)) } else { String::new() };
-                mark(&mut d.marks, &d.root, rel, CloudState::Syncing, &format!("{}{part}", if way == "up" { "Uploading" } else { "Downloading" }));
+                let part = if size > 0 {
+                    format!(", {}% of {}", (done.min(size)) * 100 / size, crate::engine::format_bytes(size))
+                } else {
+                    String::new()
+                };
+                mark(
+                    &mut d.marks,
+                    &d.root,
+                    rel,
+                    CloudState::Syncing,
+                    &format!("{}{part}", if way == "up" { "Uploading" } else { "Downloading" }),
+                );
             }
         }
         self.last = d.clone();
@@ -262,12 +316,14 @@ pub fn tell(what: Ask) -> Result<(), String> {
         Ask::Resume => ask(&["resume"]),
         Ask::Confirm => ask(&["confirm"]),
         Ask::Restore => ask(&["restore"]),
-    }.map(drop)
+    }
+    .map(drop)
 }
 
 /// A sharing link (`web` false) or the address in OneDrive on the web.
 pub fn address(path: &str, web: bool) -> Result<String, String> {
-    ask(&[if web { "web" } else { "link" }, path]).and_then(|u| if u.starts_with("https://") { Ok(u) } else { Err("No address was returned.".into()) })
+    ask(&[if web { "web" } else { "link" }, path])
+        .and_then(|u| if u.starts_with("https://") { Ok(u) } else { Err("No address was returned.".into()) })
 }
 
 /// A picture file that shows what is in an online-only file.
@@ -276,7 +332,36 @@ pub fn thumbnail(path: &str) -> Result<String, String> {
 }
 /// Whether the service can be expected to have a picture of this kind of file.
 pub fn pictured(ext: &str) -> bool {
-    matches!(ext, ".jpg" | ".jpeg" | ".png" | ".gif" | ".bmp" | ".tif" | ".tiff" | ".webp" | ".heic" | ".heif" | ".dng" | ".cr2" | ".nef" | ".arw" | ".mp4" | ".mov" | ".m4v" | ".avi" | ".mkv" | ".wmv" | ".pdf" | ".docx" | ".xlsx" | ".pptx" | ".doc" | ".xls" | ".ppt")
+    matches!(
+        ext,
+        ".jpg"
+            | ".jpeg"
+            | ".png"
+            | ".gif"
+            | ".bmp"
+            | ".tif"
+            | ".tiff"
+            | ".webp"
+            | ".heic"
+            | ".heif"
+            | ".dng"
+            | ".cr2"
+            | ".nef"
+            | ".arw"
+            | ".mp4"
+            | ".mov"
+            | ".m4v"
+            | ".avi"
+            | ".mkv"
+            | ".wmv"
+            | ".pdf"
+            | ".docx"
+            | ".xlsx"
+            | ".pptx"
+            | ".doc"
+            | ".xls"
+            | ".ppt"
+    )
 }
 
 /// Earlier versions kept by the service: its name for each, time and size.
@@ -285,10 +370,12 @@ pub fn versions(path: &str) -> Result<Vec<(String, i64, u64)>, String> {
         Err(e) if e == "unknown request" => return Ok(vec![]),
         r => r?,
     };
-    Ok(s.lines().filter_map(|l| {
-        let w: Vec<&str> = l.split('\t').collect();
-        Some((w.first()?.to_string(), crate::versions::iso_time(w.get(1)?)?, w.get(2)?.parse().ok()?))
-    }).collect())
+    Ok(s.lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split('\t').collect();
+            Some((w.first()?.to_string(), crate::versions::iso_time(w.get(1)?)?, w.get(2)?.parse().ok()?))
+        })
+        .collect())
 }
 /// Fetch an earlier version into a file of its own, and say where that is.
 pub fn fetch(path: &str, id: &str) -> Result<String, String> {
@@ -303,13 +390,17 @@ mod tests {
     use super::*;
     #[test]
     fn status_is_read_and_covers_only_its_folder() {
-        let s = parse("state\tsyncing\ntext\tSyncing 3 items\nroot\tD:\\Cloud\nqueued\t0\nheld\t2\nreadonly\t0\ncopying\t1\ncopy files\t3368\ncopy files left\t415077\ncopy bytes\t10\ncopy bytes left\t2048\ncopy seconds left\t107365");
+        let s = parse(
+            "state\tsyncing\ntext\tSyncing 3 items\nroot\tD:\\Cloud\nqueued\t0\nheld\t2\nreadonly\t0\ncopying\t1\ncopy files\t3368\ncopy files left\t415077\ncopy bytes\t10\ncopy bytes left\t2048\ncopy seconds left\t107365",
+        );
         assert!(s.running && s.held == 2 && !s.readonly);
         assert_eq!(s.lines(), ["Syncing 3 items", "3,368 files sent, 415,077 left (2.00 KB)", "About 30 hours left"]);
         assert!(s.covers("d:\\cloud") && s.covers("D:\\Cloud\\a.txt"));
         assert!(!s.covers("D:\\Clouds\\a.txt") && !Drive::default().covers("C:\\x"));
         // Not counted yet.
-        let c = parse("copying\t1\ncopy files\t5\ncopy files left\t?\ncopy bytes left\t?\ncopy seconds left\t?").copying.unwrap();
+        let c = parse("copying\t1\ncopy files\t5\ncopy files left\t?\ncopy bytes left\t?\ncopy seconds left\t?")
+            .copying
+            .unwrap();
         assert_eq!((c.files, c.left, c.seconds), (5, None, None));
         assert_eq!(parse("copying\t0\ncopy files\t5").copying, None);
         assert_eq!(Drive::default().lines().len(), 1);

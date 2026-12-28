@@ -134,19 +134,29 @@ fn decode(rec: u32, r: &[u8], p: &mut Part) -> Option<()> {
             a.get(at..at + n)
         };
         match ty {
-            0x10 if !nonres => if let Some(v) = value() {
-                created = u64_at(v, 0).unwrap_or(0) as i64;
-                modified = u64_at(v, 8).unwrap_or(0) as i64;
-                attrs |= u32_at(v, 32).unwrap_or(0);
-            },
-            0x30 if !nonres => if let Some(v) = value()
+            0x10 if !nonres => {
+                if let Some(v) = value() {
+                    created = u64_at(v, 0).unwrap_or(0) as i64;
+                    modified = u64_at(v, 8).unwrap_or(0) as i64;
+                    attrs |= u32_at(v, 32).unwrap_or(0);
+                }
+            }
+            0x30 if !nonres => {
+                if let Some(v) = value()
                 && v.len() >= 66 && v[65] != 2 // skip 8.3 aliases
                 && let Some(n) = v.get(66..66 + v[64] as usize * 2)
-            {
-                let off = p.names.len() as u32;
-                p.names.extend(n.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-                p.nodes.push(Node { rec: owner, parent: u64_at(v, 0)? as u32, name_off: off, name_len: v[64] as u32, ..Default::default() });
-            },
+                {
+                    let off = p.names.len() as u32;
+                    p.names.extend(n.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+                    p.nodes.push(Node {
+                        rec: owner,
+                        parent: u64_at(v, 0)? as u32,
+                        name_off: off,
+                        name_len: v[64] as u32,
+                        ..Default::default()
+                    });
+                }
+            }
             0x80 if a[9] == 0 => {
                 if !nonres {
                     size = u32_at(a, 16)? as u64;
@@ -174,8 +184,17 @@ pub fn scan(volume: &str) -> Result<Index> {
     let mut vd = [0u8; 128];
     let mut n = 0u32;
     unsafe {
-        DeviceIoControl(HANDLE(f.as_raw_handle()), FSCTL_GET_NTFS_VOLUME_DATA, None, 0, Some(vd.as_mut_ptr() as _), 128, Some(&mut n), None)
-            .map_err(|e| std::io::Error::other(format!("{volume} is not an NTFS volume: {e}")))?;
+        DeviceIoControl(
+            HANDLE(f.as_raw_handle()),
+            FSCTL_GET_NTFS_VOLUME_DATA,
+            None,
+            0,
+            Some(vd.as_mut_ptr() as _),
+            128,
+            Some(&mut n),
+            None,
+        )
+        .map_err(|e| std::io::Error::other(format!("{volume} is not an NTFS volume: {e}")))?;
     }
     let cluster = u32_at(&vd, 44).unwrap() as u64;
     let rsize = u32_at(&vd, 48).unwrap() as usize;
@@ -195,7 +214,8 @@ pub fn scan(volume: &str) -> Result<Index> {
             }
         }
     }
-    let mut ix = scan_records(&|| File::open(&dev), rsize, valid / rsize as u64).map_err(|e| std::io::Error::other(format!("{why}{e}")))?;
+    let mut ix = scan_records(&|| File::open(&dev), rsize, valid / rsize as u64)
+        .map_err(|e| std::io::Error::other(format!("{why}{e}")))?;
     ix.method = 3;
     Ok(ix)
 }
@@ -208,42 +228,57 @@ fn scan_records(open: &(dyn Fn() -> Result<File> + Sync), rsize: usize, count: u
     let next = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).min(8);
     let got: Vec<Result<Part>> = std::thread::scope(|s| {
-        let hs: Vec<_> = (0..threads).map(|_| s.spawn(|| {
-            let f = open()?;
-            let mut p = Part::default();
-            let mut buf = vec![0u64; (rsize + 16).div_ceil(8)];
-            loop {
-                let lo = next.fetch_add(1, Relaxed) as u64 * CHUNK;
-                if lo >= count {
-                    return Ok(p);
-                }
-                // The call returns the nearest record in use at or below the one
-                // asked for, so walking down skips free records.
-                let mut at = (lo + CHUNK).min(count);
-                while at > lo {
-                    let want = at as i64 - 1;
-                    let mut n = 0u32;
-                    let r = unsafe { DeviceIoControl(HANDLE(f.as_raw_handle()), FSCTL_GET_NTFS_FILE_RECORD, Some(&want as *const _ as _), 8, Some(buf.as_mut_ptr() as _), (buf.len() * 8) as u32, Some(&mut n), None) };
-                    if let Err(e) = r {
-                        if lo == 0 && at == 1 {
-                            return Err(std::io::Error::other(format!("asking Windows for file records: {e}")));
+        let hs: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let f = open()?;
+                    let mut p = Part::default();
+                    let mut buf = vec![0u64; (rsize + 16).div_ceil(8)];
+                    loop {
+                        let lo = next.fetch_add(1, Relaxed) as u64 * CHUNK;
+                        if lo >= count {
+                            return Ok(p);
                         }
-                        at -= 1;
-                        continue;
+                        // The call returns the nearest record in use at or below the one
+                        // asked for, so walking down skips free records.
+                        let mut at = (lo + CHUNK).min(count);
+                        while at > lo {
+                            let want = at as i64 - 1;
+                            let mut n = 0u32;
+                            let r = unsafe {
+                                DeviceIoControl(
+                                    HANDLE(f.as_raw_handle()),
+                                    FSCTL_GET_NTFS_FILE_RECORD,
+                                    Some(&want as *const _ as _),
+                                    8,
+                                    Some(buf.as_mut_ptr() as _),
+                                    (buf.len() * 8) as u32,
+                                    Some(&mut n),
+                                    None,
+                                )
+                            };
+                            if let Err(e) = r {
+                                if lo == 0 && at == 1 {
+                                    return Err(std::io::Error::other(format!("asking Windows for file records: {e}")));
+                                }
+                                at -= 1;
+                                continue;
+                            }
+                            let rec = buf[0] & 0xffff_ffff_ffff;
+                            if rec < lo || rec >= at {
+                                break;
+                            }
+                            let b = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 8) };
+                            let len = u32_at(b, 8).unwrap_or(0) as usize;
+                            if let Some(r) = b.get(12..12 + len) {
+                                decode(rec as u32, r, &mut p);
+                            }
+                            at = rec;
+                        }
                     }
-                    let rec = buf[0] & 0xffff_ffff_ffff;
-                    if rec < lo || rec >= at {
-                        break;
-                    }
-                    let b = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 8) };
-                    let len = u32_at(b, 8).unwrap_or(0) as usize;
-                    if let Some(r) = b.get(12..12 + len) {
-                        decode(rec as u32, r, &mut p);
-                    }
-                    at = rec;
-                }
-            }
-        })).collect();
+                })
+            })
+            .collect();
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     Ok(Index::build(got.into_iter().collect::<Result<_>>()?))
@@ -264,7 +299,14 @@ impl Aligned {
 
 type ReadAt<'a> = &'a dyn Fn(&mut [u8], u64) -> Result<usize>;
 
-fn scan_with(first: ReadAt, open: &(dyn Fn() -> Result<File> + Sync), cluster: u64, rsize: usize, valid: u64, start: u64) -> Result<Index> {
+fn scan_with(
+    first: ReadAt,
+    open: &(dyn Fn() -> Result<File> + Sync),
+    cluster: u64,
+    rsize: usize,
+    valid: u64,
+    start: u64,
+) -> Result<Index> {
     let what = |e: String| std::io::Error::other(e);
     if cluster == 0 || !(512..=65536).contains(&rsize) {
         return Err(what(format!("unexpected volume layout: cluster {cluster}, record {rsize}")));
@@ -274,7 +316,9 @@ fn scan_with(first: ReadAt, open: &(dyn Fn() -> Result<File> + Sync), cluster: u
     let n = first(r0, start).map_err(|e| what(format!("reading the file table at {start}: {e}")))?;
     let head = format!("{:02x?}", &r0[..64]);
     let mut p = Part::default();
-    parse(0, &mut r0[..rsize], &mut p).ok_or_else(|| what(format!("first file record not understood ({n} bytes at {start}, record {rsize}): {head}")))?;
+    parse(0, &mut r0[..rsize], &mut p).ok_or_else(|| {
+        what(format!("first file record not understood ({n} bytes at {start}, record {rsize}): {head}"))
+    })?;
     let mut extents = std::mem::take(&mut p.mft); // (first vcn, runs)
     let mut parts: Vec<Part> = Vec::new();
     let mut done = 0;
@@ -299,19 +343,25 @@ fn scan_with(first: ReadAt, open: &(dyn Fn() -> Result<File> + Sync), cluster: u
         let next = AtomicUsize::new(0);
         let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).min(8);
         let got: Vec<Result<Part>> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..threads).map(|_| s.spawn(|| {
-                let f = open()?;
-                let mut p = Part::default();
-                let mut buf = Aligned::new(CHUNK as usize);
-                while let Some(&(at, len, rec)) = jobs.get(next.fetch_add(1, Relaxed)) {
-                    let b = buf.get(len.next_multiple_of(4096) as usize);
-                    let n = f.seek_read(b, at).map_err(|e| std::io::Error::other(format!("reading {} bytes at {at}: {e}", b.len())))?;
-                    for (i, r) in b[..n.min(len as usize)].chunks_exact_mut(rsize).enumerate() {
-                        parse(rec + i as u32, r, &mut p);
-                    }
-                }
-                Ok(p)
-            })).collect();
+            let hs: Vec<_> = (0..threads)
+                .map(|_| {
+                    s.spawn(|| {
+                        let f = open()?;
+                        let mut p = Part::default();
+                        let mut buf = Aligned::new(CHUNK as usize);
+                        while let Some(&(at, len, rec)) = jobs.get(next.fetch_add(1, Relaxed)) {
+                            let b = buf.get(len.next_multiple_of(4096) as usize);
+                            let n = f.seek_read(b, at).map_err(|e| {
+                                std::io::Error::other(format!("reading {} bytes at {at}: {e}", b.len()))
+                            })?;
+                            for (i, r) in b[..n.min(len as usize)].chunks_exact_mut(rsize).enumerate() {
+                                parse(rec + i as u32, r, &mut p);
+                            }
+                        }
+                        Ok(p)
+                    })
+                })
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
         for g in got {
@@ -435,10 +485,18 @@ impl Index {
         let mut cur = ROOT;
         for part in rel.split('\\').filter(|p| !p.is_empty()) {
             let w: Vec<u16> = part.to_lowercase().encode_utf16().collect();
-            cur = self.nodes.iter().enumerate().find(|(i, n)| {
-                n.parent == cur && n.attrs & ATTR_DIR != 0 && n.name_len as usize == w.len()
-                    && String::from_utf16_lossy(self.name(*i)).to_lowercase().encode_utf16().eq(w.iter().copied())
-            })?.1.rec;
+            cur = self
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(i, n)| {
+                    n.parent == cur
+                        && n.attrs & ATTR_DIR != 0
+                        && n.name_len as usize == w.len()
+                        && String::from_utf16_lossy(self.name(*i)).to_lowercase().encode_utf16().eq(w.iter().copied())
+                })?
+                .1
+                .rec;
         }
         Some(cur)
     }
@@ -446,7 +504,9 @@ impl Index {
     /// Lower-case name -> total size for each folder directly inside `rel`.
     pub fn child_sizes(&self, rel: &str) -> std::collections::HashMap<String, u64> {
         let Some(d) = self.find_dir(rel) else { return Default::default() };
-        self.nodes.iter().enumerate()
+        self.nodes
+            .iter()
+            .enumerate()
             .filter(|(_, n)| n.parent == d && n.attrs & ATTR_DIR != 0)
             .map(|(i, n)| (String::from_utf16_lossy(self.name(i)).to_lowercase(), self.totals[n.rec as usize]))
             .collect()
@@ -462,42 +522,56 @@ impl Index {
         let next = AtomicUsize::new(0);
         const STEP: usize = 16384;
         let threads = std::thread::available_parallelism().map_or(4, |c| c.get()).min(12);
-        std::thread::scope(|s| for _ in 0..threads {
-            s.spawn(|| {
-                let mut low = Vec::new();
-                loop {
-                    let a = next.fetch_add(STEP, Relaxed);
-                    if a >= self.nodes.len() || cancel.load(Relaxed) {
-                        return;
-                    }
-                    let mut hits = Listing::default();
-                    for i in a..(a + STEP).min(self.nodes.len()) {
-                        let n = &self.nodes[i];
-                        if !hidden && n.attrs & ATTR_HIDDEN != 0 {
-                            continue;
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(|| {
+                    let mut low = Vec::new();
+                    loop {
+                        let a = next.fetch_add(STEP, Relaxed);
+                        if a >= self.nodes.len() || cancel.load(Relaxed) {
+                            return;
                         }
-                        low.clear();
-                        low.extend(char::decode_utf16(self.name(i).iter().copied()).map(|c| c.unwrap_or('\u{fffd}')).flat_map(char::to_lowercase));
-                        let e = Entry { attrs: n.attrs, tag: n.tag, size: n.size, modified: n.modified, created: n.created, ..Default::default() };
-                        if !q.hit(&low, &e, &String::new) {
-                            continue;
-                        }
-                        let Some(p) = self.path(i) else { continue };
-                        let k = prefix.len();
-                        if k > 0 {
-                            let head: Vec<char> = String::from_utf16_lossy(&p).to_lowercase().chars().take(k).collect();
-                            if head != prefix {
+                        let mut hits = Listing::default();
+                        for i in a..(a + STEP).min(self.nodes.len()) {
+                            let n = &self.nodes[i];
+                            if !hidden && n.attrs & ATTR_HIDDEN != 0 {
                                 continue;
                             }
+                            low.clear();
+                            low.extend(
+                                char::decode_utf16(self.name(i).iter().copied())
+                                    .map(|c| c.unwrap_or('\u{fffd}'))
+                                    .flat_map(char::to_lowercase),
+                            );
+                            let e = Entry {
+                                attrs: n.attrs,
+                                tag: n.tag,
+                                size: n.size,
+                                modified: n.modified,
+                                created: n.created,
+                                ..Default::default()
+                            };
+                            if !q.hit(&low, &e, &String::new) {
+                                continue;
+                            }
+                            let Some(p) = self.path(i) else { continue };
+                            let k = prefix.len();
+                            if k > 0 {
+                                let head: Vec<char> =
+                                    String::from_utf16_lossy(&p).to_lowercase().chars().take(k).collect();
+                                if head != prefix {
+                                    continue;
+                                }
+                            }
+                            let skip = if k > 0 { under.trim_matches('\\').encode_utf16().count() + 1 } else { 0 };
+                            hits.push(&p[skip..], e);
                         }
-                        let skip = if k > 0 { under.trim_matches('\\').encode_utf16().count() + 1 } else { 0 };
-                        hits.push(&p[skip..], e);
+                        if !hits.is_empty() {
+                            sink(hits);
+                        }
                     }
-                    if !hits.is_empty() {
-                        sink(hits);
-                    }
-                }
-            });
+                });
+            }
         });
     }
 
@@ -522,7 +596,13 @@ impl Index {
         if n.iter().any(|&x| x > u32::MAX as usize) {
             return Err(std::io::Error::other("bad index header"));
         }
-        let mut ix = Index { method: u64::from_le_bytes(m), nodes: vec![Node::default(); n[0]], names: vec![0; n[1]], by_rec: vec![NONE; n[2]], totals: Vec::new() };
+        let mut ix = Index {
+            method: u64::from_le_bytes(m),
+            nodes: vec![Node::default(); n[0]],
+            names: vec![0; n[1]],
+            by_rec: vec![NONE; n[2]],
+            totals: Vec::new(),
+        };
         // SAFETY: every bit pattern is a valid Node and u16.
         unsafe {
             r.read_exact(std::slice::from_raw_parts_mut(ix.nodes.as_mut_ptr() as *mut u8, n[0] * size_of::<Node>()))?;
@@ -548,9 +628,9 @@ pub mod helper {
     use super::*;
     use crate::engine::wide;
     use std::os::windows::io::FromRawHandle;
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
     use windows::Win32::System::Pipes::*;
-    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{GetCurrentProcessId, GetProcessId, INFINITE, WaitForSingleObject};
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -608,7 +688,16 @@ pub mod helper {
                 seed = seed << 8 | b as u64;
             }
             let name = format!(r"\\.\pipe\swiftexplorer-{pid}-{seed:016x}");
-            let h = CreateNamedPipeW(PCWSTR(wide(&name).as_ptr()), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 20, 1 << 16, 0, None);
+            let h = CreateNamedPipeW(
+                PCWSTR(wide(&name).as_ptr()),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                1 << 20,
+                1 << 16,
+                0,
+                None,
+            );
             if h.is_invalid() {
                 return Err(std::io::Error::last_os_error());
             }
@@ -655,7 +744,12 @@ pub mod helper {
         }
         // Whoever listens may learn who we are, but not act with our rights.
         const IDENTIFY: u32 = 1 << 16;
-        let Ok(mut f) = std::os::windows::fs::OpenOptionsExt::security_qos_flags(File::options().read(true).write(true), IDENTIFY).open(pipe) else { return };
+        let Ok(mut f) =
+            std::os::windows::fs::OpenOptionsExt::security_qos_flags(File::options().read(true).write(true), IDENTIFY)
+                .open(pipe)
+        else {
+            return;
+        };
         let mut c = [0u8];
         while f.read_exact(&mut c).is_ok() && c[0].is_ascii_alphabetic() {
             let r = match scan(&format!("{}:", c[0] as char)) {
@@ -758,7 +852,8 @@ mod tests {
         recs[26][510] ^= 1;
         let mut img = vec![0u8; 4096];
         img.extend(recs.concat());
-        let path = std::env::temp_dir().join(format!("swx_mft_{}_{:?}", std::process::id(), std::thread::current().id()));
+        let path =
+            std::env::temp_dir().join(format!("swx_mft_{}_{:?}", std::process::id(), std::thread::current().id()));
         std::fs::write(&path, &img).unwrap();
         let f = File::open(&path).unwrap();
         let ix = scan_with(&|b, at| f.seek_read(b, at), &|| File::open(&path), 4096, 1024, 32 * 1024, 4096).unwrap();
@@ -768,7 +863,9 @@ mod tests {
     }
     fn paths(ix: &Index, q: &str, under: &str) -> Vec<String> {
         let out = Mutex::new(Vec::new());
-        ix.search(q, under, true, &AtomicBool::new(false), &|l| out.lock().unwrap().extend((0..l.len()).map(|i| l.name(i))));
+        ix.search(q, under, true, &AtomicBool::new(false), &|l| {
+            out.lock().unwrap().extend((0..l.len()).map(|i| l.name(i)))
+        });
         let mut v = out.into_inner().unwrap();
         v.sort();
         v
@@ -777,7 +874,10 @@ mod tests {
     #[test]
     fn reads_volume_image() {
         let ix = sample();
-        assert_eq!(paths(&ix, "", ""), ["Photos", "Photos\\Holiday 2024.jpg", "Photos\\big.bin", "Photos\\two.lib", "notes.txt", "one.lib"]);
+        assert_eq!(
+            paths(&ix, "", ""),
+            ["Photos", "Photos\\Holiday 2024.jpg", "Photos\\big.bin", "Photos\\two.lib", "notes.txt", "one.lib"]
+        );
         assert_eq!(paths(&ix, "*.jpg", "photos"), ["Holiday 2024.jpg"]);
         assert_eq!(ix.folder_size("Photos"), Some((1 << 40) + 5100));
         assert_eq!(ix.folder_size(""), Some((1 << 40) + 5205));

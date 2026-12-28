@@ -47,7 +47,15 @@ pub fn pass_on(what: &str) -> bool {
     unsafe {
         let Ok(h) = FindWindowExW(None, None, CLASS, None) else { return false };
         let mut done = 0;
-        SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&raw const d as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut done));
+        SendMessageTimeoutW(
+            h,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&raw const d as isize),
+            SMTO_ABORTIFHUNG,
+            3000,
+            Some(&mut done),
+        );
         done == 1
     }
 }
@@ -56,13 +64,43 @@ pub fn run() {
     unsafe {
         let Ok(_one) = CreateMutexW(None, true, w!("Local\\SwiftExplorerHelper")) else { return };
         // The one before may be on its way out.
-        if GetLastError() == ERROR_ALREADY_EXISTS && !matches!(WaitForSingleObject(_one, 2500), WAIT_OBJECT_0 | WAIT_ABANDONED) {
+        if GetLastError() == ERROR_ALREADY_EXISTS
+            && !matches!(WaitForSingleObject(_one, 2500), WAIT_OBJECT_0 | WAIT_ABANDONED)
+        {
             return;
         }
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: CLASS, ..Default::default() });
-        let Ok(_h) = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(inst.into()), None) else { return };
-        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(made), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: inst.into(),
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let Ok(_h) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(inst.into()),
+            None,
+        ) else {
+            return;
+        };
+        SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_CREATE,
+            None,
+            Some(made),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
@@ -77,7 +115,8 @@ extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             let s = std::slice::from_raw_parts(d.lpData as *const u16, d.cbData as usize / 2);
-            let started = std::env::current_exe().and_then(|e| std::process::Command::new(e).arg("--open").arg(String::from_utf16_lossy(s)).spawn());
+            let started = std::env::current_exe()
+                .and_then(|e| std::process::Command::new(e).arg("--open").arg(String::from_utf16_lossy(s)).spawn());
             if let Ok(p) = &started {
                 touch();
                 let _ = AllowSetForegroundWindow(p.id());
@@ -167,7 +206,9 @@ fn pass_selection(from: HWND, to: HWND) {
     let (t, mut count) = (Instant::now(), -1);
     while t.elapsed() < Duration::from_millis(1500) {
         let chosen: Vec<Pidl> = unsafe {
-            v.Items::<IShellItemArray>(SVGIO_SELECTION).and_then(|a| (0..a.GetCount()?).map(|i| SHGetIDListFromObject(&a.GetItemAt(i)?).map(Pidl)).collect()).unwrap_or_default()
+            v.Items::<IShellItemArray>(SVGIO_SELECTION)
+                .and_then(|a| (0..a.GetCount()?).map(|i| SHGetIDListFromObject(&a.GetItemAt(i)?).map(Pidl)).collect())
+                .unwrap_or_default()
         };
         if chosen.is_empty() {
             // Nothing selected and no more items coming: nothing was asked for.
@@ -185,7 +226,14 @@ fn pass_selection(from: HWND, to: HWND) {
         while Instant::now() < end {
             if let Some(o) = handover::browser_of(to).and_then(|b| handover::view_of(&b).ok()) {
                 let ids: Vec<_> = chosen.iter().map(|p| unsafe { ILFindLastID(p.0) } as *const _).collect();
-                let _ = unsafe { o.SelectAndPositionItems(ids.len() as u32, ids.as_ptr(), None, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0) as u32) };
+                let _ = unsafe {
+                    o.SelectAndPositionItems(
+                        ids.len() as u32,
+                        ids.as_ptr(),
+                        None,
+                        (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0) as u32,
+                    )
+                };
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));

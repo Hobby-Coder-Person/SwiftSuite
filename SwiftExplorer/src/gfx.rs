@@ -63,9 +63,33 @@ pub struct Theme {
 impl Theme {
     pub fn new(dark: bool, accent: Color) -> Theme {
         if dark {
-            Theme { dark, back: 0xff202020, bar: 0xff2b2b2b, panel: 0xff191919, field: 0xff333333, text: 0xffffffff, sub: 0xffa8a8a8, hover: 0x14ffffff, sel: 0x26ffffff, line: 0xff3a3a3a, accent }
+            Theme {
+                dark,
+                back: 0xff202020,
+                bar: 0xff2b2b2b,
+                panel: 0xff191919,
+                field: 0xff333333,
+                text: 0xffffffff,
+                sub: 0xffa8a8a8,
+                hover: 0x14ffffff,
+                sel: 0x26ffffff,
+                line: 0xff3a3a3a,
+                accent,
+            }
         } else {
-            Theme { dark, back: 0xfff3f3f3, bar: 0xfff9f9f9, panel: 0xffffffff, field: 0xffffffff, text: 0xff1a1a1a, sub: 0xff5f5f5f, hover: 0x0d000000, sel: 0x1f0067c0, line: 0xffe5e5e5, accent }
+            Theme {
+                dark,
+                back: 0xfff3f3f3,
+                bar: 0xfff9f9f9,
+                panel: 0xffffffff,
+                field: 0xffffffff,
+                text: 0xff1a1a1a,
+                sub: 0xff5f5f5f,
+                hover: 0x0d000000,
+                sel: 0x1f0067c0,
+                line: 0xffe5e5e5,
+                accent,
+            }
         }
     }
 }
@@ -107,23 +131,52 @@ impl Gfx {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mk = |face: PCWSTR, size: f32, weight, h, v, wrap: bool| -> Result<IDWriteTextFormat> {
-                let f = dw.CreateTextFormat(face, None::<&IDWriteFontCollection>, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+                let f = dw.CreateTextFormat(
+                    face,
+                    None::<&IDWriteFontCollection>,
+                    weight,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!(""),
+                )?;
                 f.SetTextAlignment(h)?;
                 f.SetParagraphAlignment(v)?;
-                f.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP })?;
+                f.SetWordWrapping(if wrap {
+                    DWRITE_WORD_WRAPPING_EMERGENCY_BREAK
+                } else {
+                    DWRITE_WORD_WRAPPING_NO_WRAP
+                })?;
                 let sign = dw.CreateEllipsisTrimmingSign(&f)?;
-                f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &sign)?;
+                f.SetTrimming(
+                    &DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    },
+                    &sign,
+                )?;
                 Ok(f)
             };
             let (ui, ic) = (w!("Segoe UI Variable Text"), w!("Segoe Fluent Icons"));
             let (n, b) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-            let (l, rt, c) = (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_ALIGNMENT_CENTER);
+            let (l, rt, c) =
+                (DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_ALIGNMENT_CENTER);
             let (m, top) = (DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             let fonts = vec![
-                mk(ui, 12.5, n, l, m, false)?, mk(ui, 12.5, n, rt, m, false)?, mk(ui, 12.5, n, c, m, false)?, mk(ui, 12.5, n, c, top, true)?,
-                mk(ui, 11.5, n, l, m, false)?, mk(ui, 11.5, n, rt, m, false)?, mk(ui, 12.5, b, l, m, false)?, mk(ic, 15.0, n, c, m, false)?,
-                mk(ic, 10.0, n, c, m, false)?, mk(ui, 17.0, b, l, top, true)?, mk(ui, 11.0, n, c, m, false)?,
-                mk(w!("Cascadia Mono"), 11.5, n, l, m, false)?, mk(ui, 12.0, n, l, top, true)?,
+                mk(ui, 12.5, n, l, m, false)?,
+                mk(ui, 12.5, n, rt, m, false)?,
+                mk(ui, 12.5, n, c, m, false)?,
+                mk(ui, 12.5, n, c, top, true)?,
+                mk(ui, 11.5, n, l, m, false)?,
+                mk(ui, 11.5, n, rt, m, false)?,
+                mk(ui, 12.5, b, l, m, false)?,
+                mk(ic, 15.0, n, c, m, false)?,
+                mk(ic, 10.0, n, c, m, false)?,
+                mk(ui, 17.0, b, l, top, true)?,
+                mk(ui, 11.0, n, c, m, false)?,
+                mk(w!("Cascadia Mono"), 11.5, n, l, m, false)?,
+                mk(ui, 12.0, n, l, top, true)?,
             ];
             Ok(Gfx { factory, dw, fonts, rt: None, scale: 1.0, epoch: 0, said: Default::default() })
         }
@@ -131,15 +184,33 @@ impl Gfx {
 
     /// Another window's drawing surface, sharing fonts.
     pub fn sibling(&self) -> Gfx {
-        Gfx { factory: self.factory.clone(), dw: self.dw.clone(), fonts: self.fonts.clone(), rt: None, scale: self.scale, epoch: 0, said: Default::default() }
+        Gfx {
+            factory: self.factory.clone(),
+            dw: self.dw.clone(),
+            fonts: self.fonts.clone(),
+            rt: None,
+            scale: self.scale,
+            epoch: 0,
+            said: Default::default(),
+        }
     }
 
     pub fn begin(&mut self, hwnd: HWND, w: u32, h: u32, back: Color) -> Result<()> {
         unsafe {
             if self.rt.is_none() {
                 let rt = self.factory.CreateHwndRenderTarget(
-                    &D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }, ..Default::default() },
-                    &D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd, pixelSize: D2D_SIZE_U { width: w, height: h }, presentOptions: D2D1_PRESENT_OPTIONS_NONE },
+                    &D2D1_RENDER_TARGET_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT {
+                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+                        },
+                        ..Default::default()
+                    },
+                    &D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                        hwnd,
+                        pixelSize: D2D_SIZE_U { width: w, height: h },
+                        presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+                    },
                 )?;
                 rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
                 let b = rt.CreateSolidColorBrush(&col(0), None)?;
@@ -181,7 +252,14 @@ impl Gfx {
     }
     pub fn frame(&self, q: R, rad: f32, c: Color, width: f32) {
         if let Some((rt, b)) = self.on(c) {
-            unsafe { rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: q.inset(0.5, 0.5).d(), radiusX: rad, radiusY: rad }, b, width, None::<&ID2D1StrokeStyle>) }
+            unsafe {
+                rt.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT { rect: q.inset(0.5, 0.5).d(), radiusX: rad, radiusY: rad },
+                    b,
+                    width,
+                    None::<&ID2D1StrokeStyle>,
+                )
+            }
         }
     }
     pub fn text(&self, s: &str, q: R, f: F, c: Color) {
@@ -193,7 +271,16 @@ impl Gfx {
         }
         if let Some((rt, b)) = self.on(c) {
             let u: Vec<u16> = s.encode_utf16().collect();
-            unsafe { rt.DrawText(&u, &self.fonts[f as usize], &q.d(), b, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
+            unsafe {
+                rt.DrawText(
+                    &u,
+                    &self.fonts[f as usize],
+                    &q.d(),
+                    b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                )
+            }
         }
     }
     pub fn measure(&self, s: &str, f: F) -> f32 {
@@ -226,7 +313,14 @@ impl Gfx {
                 D2D_SIZE_U { width: i.w, height: i.h },
                 Some(i.px.as_ptr() as _),
                 i.w * 4,
-                &D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0 },
+                &D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                },
             )
             .ok()
         }
@@ -246,7 +340,9 @@ impl Gfx {
     }
     pub fn line(&self, a: (f32, f32), z: (f32, f32), c: Color) {
         if let Some((rt, b)) = self.on(c) {
-            unsafe { rt.DrawLine(Vector2 { x: a.0, y: a.1 }, Vector2 { x: z.0, y: z.1 }, b, 1.0, None::<&ID2D1StrokeStyle>) }
+            unsafe {
+                rt.DrawLine(Vector2 { x: a.0, y: a.1 }, Vector2 { x: z.0, y: z.1 }, b, 1.0, None::<&ID2D1StrokeStyle>)
+            }
         }
     }
     pub fn alive(&self) -> bool {

@@ -50,18 +50,36 @@ unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
         let has = |p: &str| std::path::Path::new(&format!("{r}\\{p}")).exists();
         match n {
             // Row 1 is the folder "target"; the space below the rows is the open folder.
-            0 => println!("move onto folder: effect {}", drop(h, &format!("{r}\\view\\one.txt"), 300.0, 176.0, MODIFIERKEYS_FLAGS(0)).0),
+            0 => println!(
+                "move onto folder: effect {}",
+                drop(h, &format!("{r}\\view\\one.txt"), 300.0, 176.0, MODIFIERKEYS_FLAGS(0)).0
+            ),
             1 => println!("  moved: {}", !has("view\\one.txt") && has("view\\target\\one.txt")),
-            2 => println!("ctrl copy onto folder: effect {}", drop(h, &format!("{r}\\view\\two.txt"), 300.0, 176.0, MK_CONTROL).0),
+            2 => println!(
+                "ctrl copy onto folder: effect {}",
+                drop(h, &format!("{r}\\view\\two.txt"), 300.0, 176.0, MK_CONTROL).0
+            ),
             3 => println!("  copied: {}", has("view\\two.txt") && has("view\\target\\two.txt")),
-            4 => println!("move into open folder: effect {}", drop(h, &format!("{r}\\outside.txt"), 300.0, 600.0, MODIFIERKEYS_FLAGS(0)).0),
+            4 => println!(
+                "move into open folder: effect {}",
+                drop(h, &format!("{r}\\outside.txt"), 300.0, 600.0, MODIFIERKEYS_FLAGS(0)).0
+            ),
             5 => println!("  moved: {}", !has("outside.txt") && has("view\\outside.txt")),
-            6 => println!("move onto its own folder: effect {}", drop(h, &format!("{r}\\view\\two.txt"), 300.0, 600.0, MODIFIERKEYS_FLAGS(0)).0),
+            6 => println!(
+                "move onto its own folder: effect {}",
+                drop(h, &format!("{r}\\view\\two.txt"), 300.0, 600.0, MODIFIERKEYS_FLAGS(0)).0
+            ),
             7 => println!("  untouched: {}", has("view\\two.txt") && !has("view\\two - Copy.txt")),
             // With the right button, our own menu asks; M is "Move here".
-            8 => println!("right-button drop: effect {}", drop(h, &format!("{r}\\right.txt"), 300.0, 600.0, MK_RBUTTON).0),
+            8 => println!(
+                "right-button drop: effect {}",
+                drop(h, &format!("{r}\\right.txt"), 300.0, 600.0, MK_RBUTTON).0
+            ),
             9 => {
-                println!("  asked first: {}", has("right.txt") && FindWindowW(w!("SwiftMenu"), None).is_ok_and(|m| IsWindowVisible(m).as_bool()));
+                println!(
+                    "  asked first: {}",
+                    has("right.txt") && FindWindowW(w!("SwiftMenu"), None).is_ok_and(|m| IsWindowVisible(m).as_bool())
+                );
                 let _ = PostMessageW(Some(h), WM_KEYDOWN, WPARAM(b'M' as usize), LPARAM(1));
             }
             10 => println!("  moved: {}", !has("right.txt") && has("view\\right.txt")),

@@ -87,8 +87,13 @@ pub fn needs_shell(attrs: u32, tag: u32) -> bool {
 pub fn folder_state(path: &str) -> CloudState {
     use windows::Win32::UI::Shell::IShellItem2;
     use windows_core::{GUID, Interface};
-    let key = windows::Win32::Foundation::PROPERTYKEY { fmtid: GUID::from_u128(0xe77e90df_6271_4f5b_834f_2dd1f245dda4), pid: 3 };
-    let v = crate::shell::item_from_path(path).and_then(|i| i.cast::<IShellItem2>()).and_then(|i| unsafe { i.GetUInt32(&key) });
+    let key = windows::Win32::Foundation::PROPERTYKEY {
+        fmtid: GUID::from_u128(0xe77e90df_6271_4f5b_834f_2dd1f245dda4),
+        pid: 3,
+    };
+    let v = crate::shell::item_from_path(path)
+        .and_then(|i| i.cast::<IShellItem2>())
+        .and_then(|i| unsafe { i.GetUInt32(&key) });
     match v {
         Ok(1) => CloudState::OnlineOnly,
         Ok(2) => CloudState::Available,

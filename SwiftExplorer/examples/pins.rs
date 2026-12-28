@@ -3,12 +3,14 @@
 use swiftexplorer::{model::HOME, shell};
 fn home() -> Vec<String> {
     let mut v = vec![];
-    let _ = shell::Pidl::parse(HOME).and_then(|p| shell::each_virtual(&p, &[], &mut |_, _, i| {
-        if i.folder {
-            v.push(i.parse);
-        }
-        true
-    }));
+    let _ = shell::Pidl::parse(HOME).and_then(|p| {
+        shell::each_virtual(&p, &[], &mut |_, _, i| {
+            if i.folder {
+                v.push(i.parse);
+            }
+            true
+        })
+    });
     v
 }
 fn main() {

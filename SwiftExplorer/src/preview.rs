@@ -12,9 +12,21 @@ use windows_core::{Interface, PCWSTR, Result, w};
 pub enum Preview {
     None,
     Note(String),
-    Picture { image: Image, w: u32, h: u32 },
-    Text { lines: Vec<String>, cut: bool },
-    Folder { items: Vec<Child>, folders: usize, files: usize, bytes: u64 },
+    Picture {
+        image: Image,
+        w: u32,
+        h: u32,
+    },
+    Text {
+        lines: Vec<String>,
+        cut: bool,
+    },
+    Folder {
+        items: Vec<Child>,
+        folders: usize,
+        files: usize,
+        bytes: u64,
+    },
     Pages(crate::pdf::Pages),
     /// Let the installed preview handler draw it.
     Handler,
@@ -27,8 +39,9 @@ pub struct Child {
 }
 
 const PICTURES: &[&str] = &[
-    ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif", ".jxl", ".dds", ".wdp", ".jxr", ".hdp",
-    ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".raf", ".pef",
+    ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic",
+    ".heif", ".avif", ".jxl", ".dds", ".wdp", ".jxr", ".hdp", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2",
+    ".raf", ".pef",
 ];
 const TEXT_LIMIT: usize = 256 * 1024;
 
@@ -57,7 +70,8 @@ pub fn make(path: &str, dir: bool, hidden: bool, px: (u32, u32)) -> Preview {
     let s = px.0.min(px.1).clamp(256, 1024) as i32;
     match shell::item_from_path(path).ok().and_then(|i| shell::image(&i, s, true, false)) {
         Some(image) => Preview::Picture { image, w: 0, h: 0 },
-        None => text(path).map_or(Preview::Note("No preview available.".into()), |(lines, cut)| Preview::Text { lines, cut }),
+        None => text(path)
+            .map_or(Preview::Note("No preview available.".into()), |(lines, cut)| Preview::Text { lines, cut }),
     }
 }
 
@@ -69,9 +83,17 @@ fn folder(path: &str, hidden: bool) -> Preview {
     listed(l, hidden)
 }
 pub fn listed(l: engine::Listing, hidden: bool) -> Preview {
-    let mut idx: Vec<u32> = (0..l.len() as u32).filter(|&i| hidden || l.entries[i as usize].attrs & engine::ATTR_HIDDEN == 0).collect();
+    let mut idx: Vec<u32> =
+        (0..l.len() as u32).filter(|&i| hidden || l.entries[i as usize].attrs & engine::ATTR_HIDDEN == 0).collect();
     engine::sort(&l, &mut idx, SortBy::Name, false, &|_| 0, false);
-    let items: Vec<Child> = idx.iter().map(|&i| Child { name: l.name(i as usize), dir: l.entries[i as usize].is_dir(), size: l.entries[i as usize].size }).collect();
+    let items: Vec<Child> = idx
+        .iter()
+        .map(|&i| Child {
+            name: l.name(i as usize),
+            dir: l.entries[i as usize].is_dir(),
+            size: l.entries[i as usize].size,
+        })
+        .collect();
     let folders = items.iter().filter(|c| c.dir).count();
     let bytes = items.iter().filter(|c| !c.dir).map(|c| c.size).sum();
     Preview::Folder { folders, files: items.len() - folders, bytes, items }
@@ -81,7 +103,12 @@ pub fn listed(l: engine::Listing, hidden: bool) -> Preview {
 pub fn picture(path: &str, px: (u32, u32)) -> Result<(Image, u32, u32)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let d = f.CreateDecoderFromFilename(PCWSTR(wide(path).as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let d = f.CreateDecoderFromFilename(
+            PCWSTR(wide(path).as_ptr()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
         decoded(&f, &d, px)
     }
 }
@@ -108,7 +135,14 @@ pub fn decoded(f: &IWICImagingFactory, d: &IWICBitmapDecoder, px: (u32, u32)) ->
         let s = f.CreateBitmapScaler()?;
         s.Initialize(&frame, size(w), size(h), WICBitmapInterpolationModeFant)?;
         let c = f.CreateFormatConverter()?;
-        c.Initialize(&s, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None::<&IWICPalette>, 0.0, WICBitmapPaletteTypeCustom)?;
+        c.Initialize(
+            &s,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None::<&IWICPalette>,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
         let mut src: IWICBitmapSource = c.cast()?;
         if turn > 1 {
             // Turning reads pixels out of order, so decode once first.
@@ -138,11 +172,15 @@ pub fn decoded(f: &IWICImagingFactory, d: &IWICBitmapDecoder, px: (u32, u32)) ->
 fn turn_of(f: &IWICBitmapFrameDecode) -> u16 {
     unsafe {
         let Ok(m) = f.GetMetadataQueryReader() else { return 1 };
-        [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")].into_iter().find_map(|q| {
-            let mut v = PROPVARIANT::default();
-            m.GetMetadataByName(q, &mut v).ok()?;
-            u16::try_from(&v).ok()
-        }).filter(|v| (1..=8).contains(v)).unwrap_or(1)
+        [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")]
+            .into_iter()
+            .find_map(|q| {
+                let mut v = PROPVARIANT::default();
+                m.GetMetadataByName(q, &mut v).ok()?;
+                u16::try_from(&v).ok()
+            })
+            .filter(|v| (1..=8).contains(v))
+            .unwrap_or(1)
     }
 }
 
@@ -158,7 +196,9 @@ fn text(path: &str) -> Option<(Vec<String>, bool)> {
 }
 
 fn decode(b: &[u8]) -> Option<String> {
-    let u16s = |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    let u16s = |f: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&b[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>())
+    };
     if b.starts_with(&[0xff, 0xfe]) {
         return Some(u16s(u16::from_le_bytes));
     }
@@ -198,7 +238,8 @@ mod tests {
     fn bitmap_decodes_and_scales() {
         shell::com_init();
         // 4 x 2, 24-bit, blue.
-        let mut b = vec![b'B', b'M', 78, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0];
+        let mut b =
+            vec![b'B', b'M', 78, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 4, 0, 0, 0, 2, 0, 0, 0, 1, 0, 24, 0];
         b.resize(54, 0);
         (0..8).for_each(|_| b.extend([255, 0, 0]));
         let p = std::env::temp_dir().join(format!("swx_{}.bmp", std::process::id()));

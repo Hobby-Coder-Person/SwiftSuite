@@ -10,7 +10,8 @@ fn main() {
         const ALL: u32 = 0x1000_0000; // GENERIC_ALL
         let ws = CreateWindowStationW(PCWSTR::null(), 0, ALL, None).expect("window station");
         SetProcessWindowStation(ws).expect("switch station");
-        let d = CreateDesktopW(windows_core::w!("clip"), PCWSTR::null(), None, Default::default(), ALL, None).expect("desktop");
+        let d = CreateDesktopW(windows_core::w!("clip"), PCWSTR::null(), None, Default::default(), ALL, None)
+            .expect("desktop");
         SetThreadDesktop(d).expect("switch desktop");
         shell::com_init();
         assert!(!shell::clip_has_files(), "new clipboard should be empty");
@@ -30,5 +31,7 @@ fn main() {
         println!("paste moved: {} (error {:?})", std::path::Path::new(&format!("{r}\\to\\b.txt")).exists(), done.error);
         shell::clip_text("\"C:\\a b\"");
         println!("text replaces files: {}", !shell::clip_has_files());
-    }).join().unwrap();
+    })
+    .join()
+    .unwrap();
 }

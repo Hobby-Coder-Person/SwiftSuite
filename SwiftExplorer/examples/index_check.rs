@@ -8,7 +8,9 @@ use swiftexplorer::{engine, mft};
 
 fn collect(run: impl FnOnce(&(dyn Fn(engine::Listing) + Sync))) -> HashSet<String> {
     let out = Mutex::new(HashSet::new());
-    run(&|l: engine::Listing| out.lock().unwrap().extend((0..l.len()).map(|i| l.name(i).trim_matches('\\').to_lowercase())));
+    run(&|l: engine::Listing| {
+        out.lock().unwrap().extend((0..l.len()).map(|i| l.name(i).trim_matches('\\').to_lowercase()))
+    });
     out.into_inner().unwrap()
 }
 
@@ -18,14 +20,16 @@ fn walk(p: &str, denied: &mut u32) -> u64 {
         *denied += 1;
         return 0;
     };
-    (0..l.len()).map(|i| {
-        let e = &l.entries[i];
-        match (e.is_dir(), e.attrs & 0x400 != 0) {
-            (true, true) => 0,
-            (true, false) => walk(&format!("{}\\{}", p.trim_end_matches('\\'), l.name(i)), denied),
-            _ => e.size,
-        }
-    }).sum()
+    (0..l.len())
+        .map(|i| {
+            let e = &l.entries[i];
+            match (e.is_dir(), e.attrs & 0x400 != 0) {
+                (true, true) => 0,
+                (true, false) => walk(&format!("{}\\{}", p.trim_end_matches('\\'), l.name(i)), denied),
+                _ => e.size,
+            }
+        })
+        .sum()
 }
 
 fn main() {
@@ -44,7 +48,12 @@ fn main() {
                 continue;
             }
         };
-        println!("{root}: drive index of {} items by method {} in {:.2} s (first one includes the prompt)", ix.len(), ix.method, t.elapsed().as_secs_f64());
+        println!(
+            "{root}: drive index of {} items by method {} in {:.2} s (first one includes the prompt)",
+            ix.len(),
+            ix.method,
+            t.elapsed().as_secs_f64()
+        );
         let t = Instant::now();
         drop(mft::helper::index(root.chars().next().unwrap()));
         println!("  again: {:.2} s", t.elapsed().as_secs_f64());
@@ -58,7 +67,13 @@ fn main() {
             let ts = t.elapsed();
             let only_f: Vec<_> = fast.difference(&slow).take(4).collect();
             let only_s: Vec<_> = slow.difference(&fast).take(4).collect();
-            println!("  {q}: index {} in {tf:.0?}, scan {} in {ts:.0?}; only index {} {only_f:?}; only scan {} {only_s:?}", fast.len(), slow.len(), fast.difference(&slow).count(), slow.difference(&fast).count());
+            println!(
+                "  {q}: index {} in {tf:.0?}, scan {} in {ts:.0?}; only index {} {only_f:?}; only scan {} {only_s:?}",
+                fast.len(),
+                slow.len(),
+                fast.difference(&slow).count(),
+                slow.difference(&fast).count()
+            );
         }
         let sizes = ix.child_sizes(&rel);
         let l = engine::list_dir(root, &no, |_| true).unwrap();

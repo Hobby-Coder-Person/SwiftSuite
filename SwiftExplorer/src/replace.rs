@@ -13,7 +13,14 @@ const MARK: &str = "\" --open \"%1\"";
 /// Everything that ends in a folder window. Whatever Windows opens as a folder
 /// (disks, This PC, the Recycle Bin, servers, libraries) is a `Folder`; archives
 /// and searches have commands of their own.
-const OPENS: [&str; 6] = [r"Folder\shell\open", r"Folder\shell\explore", r"CompressedFolder\shell\Open", r"ArchiveFolder\shell\Open", r"search-ms\shell\open", r"search\shell\open"];
+const OPENS: [&str; 6] = [
+    r"Folder\shell\open",
+    r"Folder\shell\explore",
+    r"CompressedFolder\shell\Open",
+    r"ArchiveFolder\shell\Open",
+    r"search-ms\shell\open",
+    r"search\shell\open",
+];
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// The object behind Win+E and the taskbar's Explorer button.
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow";
@@ -23,12 +30,32 @@ const KEPT: &str = r"Software\SwiftExplorer\Before";
 pub(crate) fn read(key: &str, name: &str) -> Option<String> {
     let mut b = [0u16; 2048];
     let mut n = size_of_val(&b) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(key).as_ptr()),
+            PCWSTR(wide(name).as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(b.as_mut_ptr() as _),
+            Some(&mut n),
+        )
+    };
     r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]))
 }
 pub(crate) fn number(key: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4);
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(key).as_ptr()),
+            PCWSTR(wide(name).as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut _ as _),
+            Some(&mut n),
+        )
+    };
     r.is_ok().then_some(v)
 }
 /// Start a command when the user signs in, or no longer.
@@ -49,11 +76,25 @@ pub(crate) fn open_again(places: &[String]) {
             c += &one;
         }
     }
-    let _ = write(r"Software\Microsoft\Windows\CurrentVersion\RunOnce", &format!("SwiftExplorer {}", std::process::id()), &c);
+    let _ = write(
+        r"Software\Microsoft\Windows\CurrentVersion\RunOnce",
+        &format!("SwiftExplorer {}", std::process::id()),
+        &c,
+    );
 }
 fn write(key: &str, name: &str, v: &str) -> Result<()> {
     let w = wide(v);
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), REG_SZ.0, Some(w.as_ptr() as _), size_of_val(&w[..]) as u32) }.ok()
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(key).as_ptr()),
+            PCWSTR(wide(name).as_ptr()),
+            REG_SZ.0,
+            Some(w.as_ptr() as _),
+            size_of_val(&w[..]) as u32,
+        )
+    }
+    .ok()
 }
 fn fine(e: WIN32_ERROR) -> Result<()> {
     if e == ERROR_FILE_NOT_FOUND { Ok(()) } else { e.ok() }
@@ -73,7 +114,20 @@ fn tidy(base: &str, below: &str) {
         let (mut subs, mut vals) = (1, 1);
         unsafe {
             if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(&full).as_ptr()), None, KEY_READ, &mut h).is_ok() {
-                let _ = RegQueryInfoKeyW(h, None, None, None, Some(&mut subs), None, None, Some(&mut vals), None, None, None, None);
+                let _ = RegQueryInfoKeyW(
+                    h,
+                    None,
+                    None,
+                    None,
+                    Some(&mut subs),
+                    None,
+                    None,
+                    Some(&mut vals),
+                    None,
+                    None,
+                    None,
+                    None,
+                );
                 let _ = RegCloseKey(h);
             }
             if subs + vals > 0 || RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide(&full).as_ptr())).is_err() {
@@ -119,11 +173,16 @@ pub fn refresh() {
     } else if is_on() {
         // Only when the program it names is gone: running a second copy once
         // must not make that one the standard.
-        let there = read(&format!(r"{CLASSES}\{}\command", OPENS[0]), "").and_then(|c| c.trim_start_matches('"').split('"').next().map(|p| std::path::Path::new(p).exists()));
+        let there = read(&format!(r"{CLASSES}\{}\command", OPENS[0]), "")
+            .and_then(|c| c.trim_start_matches('"').split('"').next().map(|p| std::path::Path::new(p).exists()));
         if there == Some(false) {
             let _ = set(true);
         } else {
-            crate::helper::start_with(read(RUN, "SwiftExplorer").and_then(|c| c.trim_start_matches('"').split('"').next().map(String::from)).unwrap_or(exe));
+            crate::helper::start_with(
+                read(RUN, "SwiftExplorer")
+                    .and_then(|c| c.trim_start_matches('"').split('"').next().map(String::from))
+                    .unwrap_or(exe),
+            );
         }
     }
 }

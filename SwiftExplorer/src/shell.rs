@@ -46,7 +46,17 @@ impl Pidl {
             return Self::parse(path);
         }
         let mut p = std::ptr::null_mut();
-        unsafe { SHGetDesktopFolder()?.ParseDisplayName(HWND::default(), None, PCWSTR(wide(path).as_ptr()), None, &mut p, std::ptr::null_mut()) }.map(|_| Pidl(p))
+        unsafe {
+            SHGetDesktopFolder()?.ParseDisplayName(
+                HWND::default(),
+                None,
+                PCWSTR(wide(path).as_ptr()),
+                None,
+                &mut p,
+                std::ptr::null_mut(),
+            )
+        }
+        .map(|_| Pidl(p))
     }
     pub fn item(&self) -> Result<IShellItem> {
         unsafe { SHCreateItemFromIDList(self.0) }
@@ -60,7 +70,11 @@ impl Pidl {
 pub fn way_to(path: &str) -> Option<Vec<(String, String)>> {
     let p = Pidl::parse(path).ok()?;
     let mut out = vec![];
-    while unsafe { (*p.0).mkid.cb } != 0 {
+    loop {
+        // An empty list is the desktop itself.
+        if unsafe { (*p.0).mkid.cb } == 0 {
+            break;
+        }
         let full = p.name(SIGDN_DESKTOPABSOLUTEPARSING)?;
         out.push((p.name(SIGDN_NORMALDISPLAY)?, full));
         if !unsafe { ILRemoveLastID(Some(p.0)) }.as_bool() {
@@ -91,7 +105,9 @@ pub fn is_fonts(path: &str) -> bool {
 }
 /// A real folder, not an archive that can be opened like one.
 pub fn is_folder(p: &Pidl) -> bool {
-    p.item().and_then(|i| unsafe { i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) }).is_ok_and(|a| a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM))
+    p.item()
+        .and_then(|i| unsafe { i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) })
+        .is_ok_and(|a| a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM))
 }
 
 /// Convert and free a CoTaskMem string.
@@ -121,13 +137,24 @@ pub fn known_folder(id: &GUID) -> Option<String> {
 pub fn app_icon(small: bool) -> HICON {
     let s = unsafe { GetSystemMetrics(if small { SM_CXSMICON } else { SM_CXICON }) };
     let m = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.unwrap_or_default();
-    unsafe { LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, s, s, LR_SHARED) }.map_or(HICON::default(), |h| HICON(h.0))
+    unsafe { LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, s, s, LR_SHARED) }
+        .map_or(HICON::default(), |h| HICON(h.0))
 }
 
 pub fn reg_text(key: &str, name: &str) -> Option<String> {
     let mut b = [0u16; 1024];
     let mut n = size_of_val(&b) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(key).as_ptr()),
+            PCWSTR(wide(name).as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(b.as_mut_ptr() as _),
+            Some(&mut n),
+        )
+    };
     r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)])).filter(|s| !s.is_empty())
 }
 fn reg_keys(key: &str) -> Vec<String> {
@@ -153,17 +180,33 @@ fn reg_keys(key: &str) -> Vec<String> {
 /// Folders that OneDrive, Dropbox, Google Drive and the like put in Explorer's
 /// tree, with their names there.
 pub fn cloud_roots() -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = reg_keys(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace").iter().filter_map(|id| {
-        let k = format!(r"Software\Classes\CLSID\{id}");
-        let mut on = 0u32;
-        let mut n = 4u32;
-        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(&k).as_ptr()), w!("System.IsPinnedToNameSpaceTree"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut _ as _), Some(&mut n)) };
-        let path = reg_text(&format!(r"{k}\Instance\InitPropertyBag"), "TargetFolderPath")?;
-        (r.is_ok() && on == 1).then(|| (reg_text(&k, "").unwrap_or_else(|| path.rsplit('\\').next().unwrap_or("").into()), path))
-    }).collect();
+    let mut v: Vec<(String, String)> =
+        reg_keys(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace")
+            .iter()
+            .filter_map(|id| {
+                let k = format!(r"Software\Classes\CLSID\{id}");
+                let mut on = 0u32;
+                let mut n = 4u32;
+                let r = unsafe {
+                    RegGetValueW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(wide(&k).as_ptr()),
+                        w!("System.IsPinnedToNameSpaceTree"),
+                        RRF_RT_REG_DWORD,
+                        None,
+                        Some(&mut on as *mut _ as _),
+                        Some(&mut n),
+                    )
+                };
+                let path = reg_text(&format!(r"{k}\Instance\InitPropertyBag"), "TargetFolderPath")?;
+                (r.is_ok() && on == 1)
+                    .then(|| (reg_text(&k, "").unwrap_or_else(|| path.rsplit('\\').next().unwrap_or("").into()), path))
+            })
+            .collect();
     for k in ["OneDriveConsumer", "OneDriveCommercial", "OneDrive"] {
         if let Ok(p) = std::env::var(k)
-            && !p.is_empty() && !v.iter().any(|x| x.1.eq_ignore_ascii_case(&p))
+            && !p.is_empty()
+            && !v.iter().any(|x| x.1.eq_ignore_ascii_case(&p))
         {
             v.push((p.rsplit('\\').next().unwrap_or("OneDrive").into(), p));
         }
@@ -214,7 +257,8 @@ pub struct VirtualItem {
 const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac), pid: 12 };
 const PKEY_TYPE: PROPERTYKEY = PROPERTYKEY { fmtid: PKEY_SIZE.fmtid, pid: 4 };
 const PKEY_MODIFIED: PROPERTYKEY = PROPERTYKEY { fmtid: PKEY_SIZE.fmtid, pid: 14 };
-const PKEY_CAPACITY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9b174b35_40ff_11d2_a27e_00c04fc30871), pid: 3 };
+const PKEY_CAPACITY: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0x9b174b35_40ff_11d2_a27e_00c04fc30871), pid: 3 };
 const PKEY_FREE: PROPERTYKEY = PROPERTYKEY { fmtid: PKEY_CAPACITY.fmtid, pid: 2 };
 
 /// List any shell folder that is not a plain directory: This PC, Recycle Bin,
@@ -249,7 +293,10 @@ pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, V
             let a = it.GetAttributes(SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_HIDDEN | SFGAO_STREAM).unwrap_or_default();
             // Archives are folders and streams at once; treat them as files here.
             let folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
-            let mut e = Entry { attrs: if folder { ATTR_DIR } else { 0 } | if a.contains(SFGAO_HIDDEN) { ATTR_HIDDEN } else { 0 }, ..Default::default() };
+            let mut e = Entry {
+                attrs: if folder { ATTR_DIR } else { 0 } | if a.contains(SFGAO_HIDDEN) { ATTR_HIDDEN } else { 0 },
+                ..Default::default()
+            };
             let (mut space, mut pinned) = (None, false);
             let (mut type_name, mut props) = (String::new(), vec![]);
             if let Ok(i2) = it.cast::<IShellItem2>() {
@@ -265,7 +312,20 @@ pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, V
                 }
             }
             let Ok(id) = SHGetIDListFromObject(&it) else { continue };
-            if !f(&name.encode_utf16().collect::<Vec<_>>(), e, VirtualItem { pidl: Pidl(id), parse, is_fs: a.contains(SFGAO_FILESYSTEM), folder: a.contains(SFGAO_FOLDER), type_name, space, props, pinned }) {
+            if !f(
+                &name.encode_utf16().collect::<Vec<_>>(),
+                e,
+                VirtualItem {
+                    pidl: Pidl(id),
+                    parse,
+                    is_fs: a.contains(SFGAO_FILESYSTEM),
+                    folder: a.contains(SFGAO_FOLDER),
+                    type_name,
+                    space,
+                    props,
+                    pinned,
+                },
+            ) {
                 break;
             }
         }
@@ -281,20 +341,25 @@ pub fn pidls_in(folder: &str, items: &[(String, u32)]) -> Vec<Pidl> {
     let slow = || items.iter().filter_map(|(n, _)| Pidl::parse(&join(folder, n)).ok()).collect();
     let Ok(parent) = Pidl::parse(folder) else { return slow() };
     unsafe {
-        let Ok(sf) = parent.item().and_then(|i| i.BindToHandler::<_, IShellFolder>(None::<&IBindCtx>, &BHID_SFObject)) else {
+        let Ok(sf) = parent.item().and_then(|i| i.BindToHandler::<_, IShellFolder>(None::<&IBindCtx>, &BHID_SFObject))
+        else {
             return slow();
         };
-        items.iter().filter_map(|(n, _)| {
-            if n.contains('\\') {
-                return Pidl::parse(&join(folder, n)).ok();
-            }
-            let mut c = std::ptr::null_mut();
-            let mut a = 0u32;
-            sf.ParseDisplayName(HWND::default(), None::<&IBindCtx>, PCWSTR(wide(n).as_ptr()), None, &mut c, &mut a).ok()?;
-            let abs = ILCombine(Some(parent.0), Some(c));
-            ILFree(Some(c));
-            Some(Pidl(abs))
-        }).collect()
+        items
+            .iter()
+            .filter_map(|(n, _)| {
+                if n.contains('\\') {
+                    return Pidl::parse(&join(folder, n)).ok();
+                }
+                let mut c = std::ptr::null_mut();
+                let mut a = 0u32;
+                sf.ParseDisplayName(HWND::default(), None::<&IBindCtx>, PCWSTR(wide(n).as_ptr()), None, &mut c, &mut a)
+                    .ok()?;
+                let abs = ILCombine(Some(parent.0), Some(c));
+                ILFree(Some(c));
+                Some(Pidl(abs))
+            })
+            .collect()
     }
 }
 
@@ -304,7 +369,10 @@ pub fn join(folder: &str, name: &str) -> String {
 
 /// A path in `dir` that is not taken: "a.zip", "a (2).zip", ...
 pub fn free_name(dir: &str, stem: &str, ext: &str) -> String {
-    (1..).map(|n| join(dir, &if n == 1 { format!("{stem}{ext}") } else { format!("{stem} ({n}){ext}") })).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap()
+    (1..)
+        .map(|n| join(dir, &if n == 1 { format!("{stem}{ext}") } else { format!("{stem} ({n}){ext}") }))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .unwrap()
 }
 
 pub fn array_of(p: &[Pidl]) -> Result<IShellItemArray> {
@@ -334,8 +402,18 @@ fn global_u32(v: u32) -> Result<HGLOBAL> {
 pub fn clip_set(p: &[Pidl], cut: bool) -> Result<()> {
     let d = data_object(p)?;
     let eff = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0 };
-    let fe = FORMATETC { cfFormat: cf_drop_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-    let st = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: global_u32(eff)? }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+    let fe = FORMATETC {
+        cfFormat: cf_drop_effect(),
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let st = STGMEDIUM {
+        tymed: TYMED_HGLOBAL.0 as u32,
+        u: STGMEDIUM_0 { hGlobal: global_u32(eff)? },
+        pUnkForRelease: std::mem::ManuallyDrop::new(None),
+    };
     unsafe {
         d.SetData(&fe, &st, true)?;
         OleSetClipboard(&d)
@@ -360,7 +438,13 @@ pub fn clip_text(s: &str) {
 
 /// Plain files on a data object, if that is what it holds.
 pub fn files_of(d: &IDataObject) -> Vec<String> {
-    let fe = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let fe = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
     let mut out = Vec::new();
     unsafe {
         if let Ok(mut st) = d.GetData(&fe) {
@@ -390,7 +474,9 @@ pub fn clip_files() -> Option<(Vec<String>, bool)> {
 pub fn names_of(d: &IDataObject) -> Vec<String> {
     unsafe {
         let Ok(a) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(d) else { return vec![] };
-        (0..a.GetCount().unwrap_or(0)).filter_map(|i| a.GetItemAt(i).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().map(take)).collect()
+        (0..a.GetCount().unwrap_or(0))
+            .filter_map(|i| a.GetItemAt(i).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().map(take))
+            .collect()
     }
 }
 /// The same for the clipboard, and whether they were cut.
@@ -400,7 +486,13 @@ pub fn clip_names() -> Option<(Vec<String>, bool)> {
     (!v.is_empty()).then(|| (v, was_cut(&d)))
 }
 fn was_cut(d: &IDataObject) -> bool {
-    let fe = FORMATETC { cfFormat: cf_drop_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let fe = FORMATETC {
+        cfFormat: cf_drop_effect(),
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
     let mut cut = false;
     unsafe {
         if let Ok(mut st) = d.GetData(&fe) {
@@ -528,26 +620,62 @@ pub fn run(file: &str, args: &str, dir: &str, verb: &str) {
 }
 /// The same, and whether it worked.
 pub fn started(file: &str, args: &str, dir: &str, verb: &str) -> bool {
-    unsafe { ShellExecuteW(None, PCWSTR(wide(verb).as_ptr()), PCWSTR(wide(file).as_ptr()), PCWSTR(wide(args).as_ptr()), PCWSTR(wide(dir).as_ptr()), SW_SHOWNORMAL) }.0 as usize > 32
+    unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(wide(verb).as_ptr()),
+            PCWSTR(wide(file).as_ptr()),
+            PCWSTR(wide(args).as_ptr()),
+            PCWSTR(wide(dir).as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    }
+    .0 as usize
+        > 32
 }
 
 // ---------------------------------------------------------------- file operations
 
 pub enum Op {
-    Copy { items: Vec<Pidl>, to: String },
-    Move { items: Vec<Pidl>, to: String },
-    Delete { items: Vec<Pidl>, permanent: bool },
+    Copy {
+        items: Vec<Pidl>,
+        to: String,
+    },
+    Move {
+        items: Vec<Pidl>,
+        to: String,
+    },
+    Delete {
+        items: Vec<Pidl>,
+        permanent: bool,
+    },
     Rename(Vec<(Pidl, String)>),
     /// Create a folder, or an empty file when `file` is set.
-    New { dir: String, name: String, file: bool },
+    New {
+        dir: String,
+        name: String,
+        file: bool,
+    },
     /// Reverse an earlier operation.
     Undo(Vec<Undo>),
     /// Copy things by name where a zip or a phone is on either side.
-    Take { items: Vec<String>, to: String, cut: bool },
+    Take {
+        items: Vec<String>,
+        to: String,
+        cut: bool,
+    },
     /// Unpack a whole zip into the new folder `to`.
-    Unzip { zip: String, to: String },
+    Unzip {
+        zip: String,
+        to: String,
+    },
     /// Change a zip; `ask` is what will be gone for good.
-    Zip { zip: String, edit: crate::archive::Edit, ask: Vec<String>, made: Vec<String> },
+    Zip {
+        zip: String,
+        edit: crate::archive::Edit,
+        ask: Vec<String>,
+        made: Vec<String>,
+    },
 }
 
 /// How to reverse one completed step.
@@ -605,9 +733,15 @@ impl Sink_Impl {
 
 #[allow(non_snake_case)]
 impl IFileOperationProgressSink_Impl for Sink_Impl {
-    fn StartOperations(&self) -> Result<()> { Ok(()) }
-    fn FinishOperations(&self, _: HRESULT) -> Result<()> { Ok(()) }
-    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
     fn PostRenameItem(&self, _: u32, i: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
         let to = path_of(&new);
         if let (true, Some(t)) = (hr.is_ok(), &to) {
@@ -616,8 +750,18 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.moved(hr, path_of(&i), to);
         Ok(())
     }
-    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostMoveItem(&self, _: u32, i: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        i: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
         let to = path_of(&new);
         if let (true, Some(t)) = (hr.is_ok(), &to) {
             self.0.lock().unwrap().1.push(t.clone());
@@ -625,8 +769,18 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.moved(hr, path_of(&i), to);
         Ok(())
     }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
         self.created(hr, path_of(&new));
         Ok(())
     }
@@ -659,15 +813,34 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.moved(hr, path_of(&i), path_of(&new));
         Ok(())
     }
-    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> { Ok(()) }
-    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, hr: HRESULT, new: Ref<IShellItem>) -> Result<()> {
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        hr: HRESULT,
+        new: Ref<IShellItem>,
+    ) -> Result<()> {
         self.created(hr, path_of(&new));
         Ok(())
     }
-    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> { Ok(()) }
-    fn ResetTimer(&self) -> Result<()> { Ok(()) }
-    fn PauseTimer(&self) -> Result<()> { Ok(()) }
-    fn ResumeTimer(&self) -> Result<()> { Ok(()) }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub struct Recycled {
@@ -683,13 +856,20 @@ pub struct Recycled {
 /// this errs on the small side. 0: switched off.
 fn bin_room(path: &str) -> u64 {
     use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW};
-    let root = if path.starts_with(r"\\") { path.split('\\').take(4).collect::<Vec<_>>().join("\\") + "\\" } else { format!("{}\\", path.get(..2).unwrap_or("")) };
+    let root = if path.starts_with(r"\\") {
+        path.split('\\').take(4).collect::<Vec<_>>().join("\\") + "\\"
+    } else {
+        format!("{}\\", path.get(..2).unwrap_or(""))
+    };
     let mut b = [0u16; 64];
     let id = unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide(&root).as_ptr()), &mut b) }.ok().and_then(|_| {
         let v = String::from_utf16_lossy(&b);
         Some(v[v.find('{')?..=v.find('}')?].to_string())
     });
-    let key = wide(&format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}", id.unwrap_or_default()));
+    let key = wide(&format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{}",
+        id.unwrap_or_default()
+    ));
     let get = |n| reg_dword(PCWSTR(key.as_ptr()), n);
     if get("NukeOnDelete") == Some(1) {
         return 0;
@@ -708,7 +888,12 @@ fn bin_room(path: &str) -> u64 {
 pub fn recycle(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, step: &dyn Fn(usize)) -> Recycled {
     recycle_if(paths, cancel, step, &bin_room)
 }
-fn recycle_if(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, step: &dyn Fn(usize), room: &dyn Fn(&str) -> u64) -> Recycled {
+fn recycle_if(
+    paths: &[String],
+    cancel: &Arc<std::sync::atomic::AtomicBool>,
+    step: &dyn Fn(usize),
+    room: &dyn Fn(&str) -> u64,
+) -> Recycled {
     paths.iter().for_each(|p| crate::files::fence(p));
     let mut out = Recycled { undo: vec![], refused: vec![], failed: vec![] };
     let mut rooms: std::collections::HashMap<String, u64> = Default::default();
@@ -723,7 +908,10 @@ fn recycle_if(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, ste
         }
         if c.denied > 0 {
             // Its size is unknown, so it is not safe to try.
-            out.failed.push((p.clone(), crate::files::err(if std::fs::symlink_metadata(crate::files::long(p)).is_ok() { 5 } else { 2 })));
+            out.failed.push((
+                p.clone(),
+                crate::files::err(if std::fs::symlink_metadata(crate::files::long(p)).is_ok() { 5 } else { 2 }),
+            ));
         } else if room == 0 || c.bytes > room {
             out.refused.push(p.clone());
         } else {
@@ -740,7 +928,9 @@ fn recycle_if(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, ste
         let r = (|| -> Result<()> {
             unsafe {
                 let f: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-                f.SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMATION)?;
+                f.SetOperationFlags(
+                    FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMATION,
+                )?;
                 let sink: IFileOperationProgressSink = Sink(log.clone(), Some(guard.clone())).into();
                 let cookie = f.Advise(&sink)?;
                 for p in &batch {
@@ -767,7 +957,12 @@ fn recycle_if(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, ste
         let gone = |p: &String| g.done.contains(&p.to_lowercase());
         let refused = |p: &String| g.refused.contains(&p.to_lowercase());
         out.refused.extend(batch.iter().filter(|p| refused(p) && !gone(p)).cloned());
-        let mut bad: Vec<(String, windows_core::Error)> = g.failed.into_iter().filter(|f| batch.iter().any(|b| b.eq_ignore_ascii_case(&f.0))).map(|(p, h)| (p, h.into())).collect();
+        let mut bad: Vec<(String, windows_core::Error)> = g
+            .failed
+            .into_iter()
+            .filter(|f| batch.iter().any(|b| b.eq_ignore_ascii_case(&f.0)))
+            .map(|(p, h)| (p, h.into()))
+            .collect();
         let before = todo.len();
         todo.retain(|p| !gone(p) && !refused(p) && !bad.iter().any(|b| b.0.eq_ignore_ascii_case(p)));
         out.failed.append(&mut bad);
@@ -800,15 +995,28 @@ pub fn vital(path: &str) -> bool {
     let p = format!("{}\\", path.trim_end_matches('\\').to_lowercase());
     static ALL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     let all = ALL.get_or_init(|| {
-        [FOLDERID_Windows, FOLDERID_System, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86, FOLDERID_ProgramData, FOLDERID_UserProfiles, FOLDERID_Profile]
-            .iter().filter_map(known_folder).map(|k| format!("{}\\", k.to_lowercase())).collect()
+        [
+            FOLDERID_Windows,
+            FOLDERID_System,
+            FOLDERID_ProgramFilesX64,
+            FOLDERID_ProgramFilesX86,
+            FOLDERID_ProgramData,
+            FOLDERID_UserProfiles,
+            FOLDERID_Profile,
+        ]
+        .iter()
+        .filter_map(known_folder)
+        .map(|k| format!("{}\\", k.to_lowercase()))
+        .collect()
     });
     all.iter().any(|k| k.starts_with(&p))
 }
 /// A folder like Documents, whose place Windows keeps a note of.
 pub fn is_known(path: &str) -> bool {
     unsafe {
-        CoCreateInstance::<_, IKnownFolderManager>(&KnownFolderManager, None, CLSCTX_ALL).and_then(|m| m.FindFolderFromPath(PCWSTR(wide(path).as_ptr()), FFFP_EXACTMATCH)).is_ok()
+        CoCreateInstance::<_, IKnownFolderManager>(&KnownFolderManager, None, CLSCTX_ALL)
+            .and_then(|m| m.FindFolderFromPath(PCWSTR(wide(path).as_ptr()), FFFP_EXACTMATCH))
+            .is_ok()
     }
 }
 
@@ -829,7 +1037,11 @@ pub fn perform(hwnd: Option<HWND>, op: Op) -> OpDone {
             match &op {
                 Op::Copy { items, to } | Op::Move { items, to } => {
                     // Pasting next to the original makes "name - Copy", as Explorer does.
-                    let same = items.first().and_then(|p| p.name(SIGDN_FILESYSPATH)).and_then(|p| split(&p)).is_some_and(|(d, _)| d.eq_ignore_ascii_case(to.trim_end_matches('\\')));
+                    let same = items
+                        .first()
+                        .and_then(|p| p.name(SIGDN_FILESYSPATH))
+                        .and_then(|p| split(&p))
+                        .is_some_and(|(d, _)| d.eq_ignore_ascii_case(to.trim_end_matches('\\')));
                     let dest = item_from_path(to)?;
                     let a = array_of(items)?;
                     if matches!(op, Op::Copy { .. }) {
@@ -859,15 +1071,24 @@ pub fn perform(hwnd: Option<HWND>, op: Op) -> OpDone {
                 }
                 Op::New { dir, name, file } => {
                     flags |= FOF_RENAMEONCOLLISION;
-                    f.NewItem(&item_from_path(dir)?, if *file { 0x80 } else { ATTR_DIR }, PCWSTR(wide(name).as_ptr()), PCWSTR::null(), None::<&IFileOperationProgressSink>)?
+                    f.NewItem(
+                        &item_from_path(dir)?,
+                        if *file { 0x80 } else { ATTR_DIR },
+                        PCWSTR(wide(name).as_ptr()),
+                        PCWSTR::null(),
+                        None::<&IFileOperationProgressSink>,
+                    )?
                 }
                 Op::Undo(steps) => {
                     flags |= FOF_NOCONFIRMATION;
                     for s in steps.iter().rev() {
                         match s {
-                            Undo::MoveBack { at, dir, name } => {
-                                f.MoveItem(&item_from_path(at)?, &item_from_path(dir)?, PCWSTR(wide(name).as_ptr()), None::<&IFileOperationProgressSink>)?
-                            }
+                            Undo::MoveBack { at, dir, name } => f.MoveItem(
+                                &item_from_path(at)?,
+                                &item_from_path(dir)?,
+                                PCWSTR(wide(name).as_ptr()),
+                                None::<&IFileOperationProgressSink>,
+                            )?,
                             Undo::Remove { at } => {
                                 flags |= FOFX_RECYCLEONDELETE;
                                 f.DeleteItem(&item_from_path(at)?, None::<&IFileOperationProgressSink>)?
@@ -894,7 +1115,13 @@ pub fn paste(hwnd: HWND, folder: &Pidl, link: bool) -> Result<()> {
     unsafe {
         let d = OleGetClipboard()?;
         let mut eff = DROPEFFECT_COPY;
-        let fe = FORMATETC { cfFormat: cf_drop_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fe = FORMATETC {
+            cfFormat: cf_drop_effect(),
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
         if let Ok(mut st) = d.GetData(&fe) {
             let p = GlobalLock(st.u.hGlobal) as *const u32;
             if !p.is_null() {
@@ -904,7 +1131,13 @@ pub fn paste(hwnd: HWND, folder: &Pidl, link: bool) -> Result<()> {
             ReleaseStgMedium(&mut st);
         }
         let cut = eff.0 & DROPEFFECT_MOVE.0 != 0;
-        let (key, mut e) = if link { (MK_CONTROL | MK_SHIFT, DROPEFFECT_LINK) } else if cut { (MK_SHIFT, DROPEFFECT_MOVE) } else { (MK_CONTROL, DROPEFFECT_COPY) };
+        let (key, mut e) = if link {
+            (MK_CONTROL | MK_SHIFT, DROPEFFECT_LINK)
+        } else if cut {
+            (MK_SHIFT, DROPEFFECT_MOVE)
+        } else {
+            (MK_CONTROL, DROPEFFECT_COPY)
+        };
         let t: IDropTarget = drop_target(hwnd, folder)?;
         let pt = POINTL::default();
         let mut e2 = e;
@@ -930,7 +1163,11 @@ pub fn drop_target(hwnd: HWND, p: &Pidl) -> Result<IDropTarget> {
 /// The same goes for whole drives.
 pub fn drag(hwnd: HWND, p: &[Pidl], stand_in: bool) -> Result<DROPEFFECT> {
     let drive = |p: &Pidl| p.name(SIGDN_FILESYSPATH).is_some_and(|n| n.trim_end_matches('\\').ends_with(':'));
-    let may = if stand_in || p.iter().any(drive) { DROPEFFECT_LINK } else { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK };
+    let may = if stand_in || p.iter().any(drive) {
+        DROPEFFECT_LINK
+    } else {
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK
+    };
     unsafe { SHDoDragDrop(Some(hwnd), &data_object(p)?, None::<&IDropSource>, may) }
 }
 
@@ -961,7 +1198,17 @@ pub fn from_bitmap(b: HBITMAP) -> Option<Image> {
         GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as _));
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
         let mut px = vec![0u8; (w * h * 4).max(0) as usize];
-        let mut bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: 40,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let dc = CreateCompatibleDC(None);
         let n = GetDIBits(dc, b, 0, h as u32, Some(px.as_mut_ptr() as _), &mut bi, DIB_RGB_COLORS);
         let _ = DeleteDC(dc);
@@ -980,7 +1227,13 @@ pub fn from_bitmap(b: HBITMAP) -> Option<Image> {
 pub fn image(item: &IShellItem, size: i32, thumb: bool, cached_only: bool) -> Option<Image> {
     unsafe {
         let f: IShellItemImageFactory = item.cast().ok()?;
-        let flags = if !thumb { SIIGBF_ICONONLY } else if cached_only { SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY } else { SIIGBF_THUMBNAILONLY };
+        let flags = if !thumb {
+            SIIGBF_ICONONLY
+        } else if cached_only {
+            SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY
+        } else {
+            SIIGBF_THUMBNAILONLY
+        };
         let b = f.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let i = from_bitmap(b);
         let _ = DeleteObject(b.into());
@@ -991,9 +1244,21 @@ pub fn image(item: &IShellItem, size: i32, thumb: bool, cached_only: bool) -> Op
 pub fn type_name(ext: &str, dir: bool) -> String {
     use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
     let mut i = SHFILEINFOW::default();
-    let name = wide(if dir { "folder" } else if ext.is_empty() { "file" } else { ext });
+    let name = wide(if dir {
+        "folder"
+    } else if ext.is_empty() {
+        "file"
+    } else {
+        ext
+    });
     unsafe {
-        SHGetFileInfoW(PCWSTR(name.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if dir { 0x10 } else { 0x80 }), Some(&mut i), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES);
+        SHGetFileInfoW(
+            PCWSTR(name.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(if dir { 0x10 } else { 0x80 }),
+            Some(&mut i),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        );
     }
     let n = i.szTypeName.iter().position(|&c| c == 0).unwrap_or(0);
     String::from_utf16_lossy(&i.szTypeName[..n])
@@ -1006,7 +1271,19 @@ const ADV: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Adva
 fn reg_dword(key: PCWSTR, name: &str) -> Option<u32> {
     let mut v = 0u32;
     let mut n = 4u32;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, PCWSTR(wide(name).as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)).is_ok().then_some(v) }
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            PCWSTR(wide(name).as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut _ as _),
+            Some(&mut n),
+        )
+        .is_ok()
+        .then_some(v)
+    }
 }
 const TYPED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths";
 /// Addresses typed before, newest first, in the list Explorer has too.
@@ -1025,7 +1302,16 @@ pub fn set_typed(new: Option<&str>) {
         let _ = match v.get(i - 1) {
             Some(s) => {
                 let w = wide(s);
-                unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(w.as_ptr() as _), size_of_val(&w[..]) as u32) }
+                unsafe {
+                    RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(k.as_ptr()),
+                        PCWSTR(name.as_ptr()),
+                        REG_SZ.0,
+                        Some(w.as_ptr() as _),
+                        size_of_val(&w[..]) as u32,
+                    )
+                }
             }
             None => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(name.as_ptr())) },
         };
@@ -1054,7 +1340,16 @@ pub fn preview_clsid(ext: &str) -> Option<GUID> {
     let mut b = [0u16; 64];
     let mut n = 64u32;
     unsafe {
-        AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_SHELLEXTENSION, PCWSTR(wide(ext).as_ptr()), w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}"), Some(PWSTR(b.as_mut_ptr())), &mut n).ok().ok()?;
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_SHELLEXTENSION,
+            PCWSTR(wide(ext).as_ptr()),
+            w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}"),
+            Some(PWSTR(b.as_mut_ptr())),
+            &mut n,
+        )
+        .ok()
+        .ok()?;
         CLSIDFromString(PCWSTR(b.as_ptr())).ok()
     }
 }
@@ -1064,7 +1359,8 @@ mod tests {
     use super::*;
     #[test]
     fn synced_folders_of_one_name() {
-        let mut v = [("Swift", r"C:\U\OneDrive"), ("Drop", r"C:\U\Drop"), ("Swift", r"D:\Old\")].map(|(a, b)| (a.to_string(), b.to_string()));
+        let mut v = [("Swift", r"C:\U\OneDrive"), ("Drop", r"C:\U\Drop"), ("Swift", r"D:\Old\")]
+            .map(|(a, b)| (a.to_string(), b.to_string()));
         tell_apart(&mut v);
         assert_eq!(v.map(|x| x.0), ["Swift (OneDrive)", "Drop", "Swift (Old)"]);
     }
@@ -1125,9 +1421,16 @@ mod tests {
         let d = dir("binlink");
         let (t, l) = (join(&d, "target"), join(&d, "link"));
         std::fs::create_dir(&t).unwrap();
-        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J", &l, &t]).stdout(std::process::Stdio::null()).status().unwrap().success());
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &l, &t])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
         std::fs::remove_dir(&t).unwrap();
-        let r = recycle(&[l.clone()], &Default::default(), &|_| {});
+        let r = recycle(std::slice::from_ref(&l), &Default::default(), &|_| {});
         assert!(r.failed.is_empty() && r.refused.is_empty(), "{:?} {:?}", r.failed, r.refused);
         assert!(std::fs::symlink_metadata(&l).is_err());
         assert!(perform(None, Op::Undo(r.undo)).error.is_none());
@@ -1149,9 +1452,15 @@ mod tests {
         let no = Arc::new(std::sync::atomic::AtomicBool::new(false));
         println!("room {:?} asks {}", bin_room(&big), confirm_recycle());
         let r = recycle(&[big.clone(), small.clone()], &no, &|_| {});
-        println!("undo {:?} refused {:?} failed {:?} big there {}", r.undo, r.refused, r.failed, std::fs::exists(&big).unwrap());
+        println!(
+            "undo {:?} refused {:?} failed {:?} big there {}",
+            r.undo,
+            r.refused,
+            r.failed,
+            std::fs::exists(&big).unwrap()
+        );
         assert!(std::fs::exists(&big).unwrap() && !std::fs::exists(&small).unwrap());
-        assert_eq!(r.refused, [big.clone()]);
+        assert_eq!(r.refused, std::slice::from_ref(&big));
         assert_eq!(r.undo.len(), 1);
         // Put the small one back, so that nothing is left in the user's bin.
         assert!(perform(None, Op::Undo(r.undo)).error.is_none());
@@ -1173,9 +1482,15 @@ mod tests {
             let f = format!(r"{deep}\f.txt");
             std::fs::write(crate::files::long(&f), b"deep").unwrap();
             for item in [f.clone(), deep.clone(), top.clone()] {
-                let r = recycle(&[item.clone()], &no, &|_| {});
+                let r = recycle(std::slice::from_ref(&item), &no, &|_| {});
                 let there = std::fs::symlink_metadata(crate::files::long(&item)).is_ok();
-                println!("{n} {} there {there} undo {} refused {} failed {:?}", item.len(), r.undo.len(), r.refused.len(), r.failed.iter().map(|f| f.1.code()).collect::<Vec<_>>());
+                println!(
+                    "{n} {} there {there} undo {} refused {} failed {:?}",
+                    item.len(),
+                    r.undo.len(),
+                    r.refused.len(),
+                    r.failed.iter().map(|f| f.1.code()).collect::<Vec<_>>()
+                );
                 assert!(there || r.undo.len() == 1, "destroyed");
                 assert_eq!(r.failed.len(), 0);
                 if !r.undo.is_empty() {

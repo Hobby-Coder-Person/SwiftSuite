@@ -18,7 +18,13 @@ impl Ui for Script {
         c.iter().map(|c| (self.pick)(c)).collect()
     }
     fn trouble(&self, t: &Trouble) -> Answer {
-        self.asked.lock().unwrap().push(format!("{:?} {} {:x} {:?}", t.what, split(&t.path).unwrap().1, code(&t.error), t.who));
+        self.asked.lock().unwrap().push(format!(
+            "{:?} {} {:x} {:?}",
+            t.what,
+            split(&t.path).unwrap().1,
+            code(&t.error),
+            t.who
+        ));
         self.answer
     }
     fn confirm(&self, _: &Confirm) -> bool {
@@ -61,13 +67,23 @@ fn tree(d: &str) -> BTreeMap<String, Option<String>> {
     out
 }
 fn go(act: Act, items: &[&str], to: &str, ui: &dyn Ui) -> OpDone {
-    carry_out(Do::Put { act, items: items.iter().map(|s| s.to_string()).collect(), to: to.into() }, ui, &Live::default())
+    carry_out(
+        Do::Put { act, items: items.iter().map(|s| s.to_string()).collect(), to: to.into() },
+        ui,
+        &Live::default(),
+    )
 }
 /// Remove a folder made by `dir`.
 fn wipe(d: &str) {
     assert!(d.contains(r"\swx_f_"));
     let o = Mutex::new(Outcome::default());
-    run(Act::Delete, vec![Task { src: d.into(), dst: String::new(), names: Names::Ask, pick: None }], &Quiet, &Live::default(), &o);
+    run(
+        Act::Delete,
+        vec![Task { src: d.into(), dst: String::new(), names: Names::Ask, pick: None }],
+        &Quiet,
+        &Live::default(),
+        &o,
+    );
     assert!(meta(d).is_err(), "{:?}", o.into_inner().unwrap().error);
 }
 
@@ -109,7 +125,9 @@ fn copies_a_tree_exactly() {
 #[test]
 fn choices_are_obeyed() {
     for (other, act) in [(false, Act::Copy), (true, Act::Copy), (false, Act::Move), (true, Act::Move)] {
-        for (pick, want) in [(Some(Pick::Replace), "new"), (Some(Pick::Skip), "old"), (Some(Pick::Both), "old"), (None, "old")] {
+        for (pick, want) in
+            [(Some(Pick::Replace), "new"), (Some(Pick::Skip), "old"), (Some(Pick::Both), "old"), (None, "old")]
+        {
             let (a, b) = (dir("pick", false), dir("pickto", other));
             put(&format!(r"{a}\d\f.txt"), "new");
             put(&format!(r"{a}\d\only.txt"), "only");
@@ -162,8 +180,27 @@ fn failures_leave_the_old_file() {
         let lock = fs::File::options().read(true).write(true).share_mode(0).open(&src).unwrap();
         let o = Mutex::new(Outcome::default());
         let ui = script(None, Answer::Skip);
-        let j = Job { act, ui: &ui, live: &Live::default(), out: &o, picks: HashMap::new(), wrote: Default::default(), streams: Default::default(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
-        j.work(vec![Node { src: src.clone(), dst: dst.clone(), names: Names::Ask, pick: None, top: true, record: true, cross: true }]);
+        let j = Job {
+            act,
+            ui: &ui,
+            live: &Live::default(),
+            out: &o,
+            picks: HashMap::new(),
+            wrote: Default::default(),
+            streams: Default::default(),
+            memory: Default::default(),
+            big: Mutex::new(()),
+            serial: AtomicU64::new(0),
+        };
+        j.work(vec![Node {
+            src: src.clone(),
+            dst: dst.clone(),
+            names: Names::Ask,
+            pick: None,
+            top: true,
+            record: true,
+            cross: true,
+        }]);
         drop(lock);
         assert_eq!((get(&src).unwrap(), get(&dst).unwrap()), ("new".into(), "old".into()));
     }
@@ -198,7 +235,11 @@ fn cancel_in_the_middle() {
                     }
                     live.cancel.store(true, Relaxed);
                 });
-                let d = carry_out(Do::Put { act, items: vec![src.clone()], to: b.clone() }, &script(Some(Pick::Replace), Answer::Cancel), &live);
+                let d = carry_out(
+                    Do::Put { act, items: vec![src.clone()], to: b.clone() },
+                    &script(Some(Pick::Replace), Answer::Cancel),
+                    &live,
+                );
                 assert_eq!(code(&d.error.unwrap()), 1223);
             });
             assert_eq!(meta(&src).unwrap().size, 200 << 20);
@@ -211,7 +252,14 @@ fn cancel_in_the_middle() {
 }
 
 fn junction(at: &str, to: &str) {
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J", at, to]).stdout(std::process::Stdio::null()).status().unwrap().success());
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", at, to])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 #[test]
 fn links_are_only_links() {
@@ -288,7 +336,9 @@ fn files_against_folders() {
 #[test]
 fn renames() {
     let a = dir("ren", false);
-    let ren = |x: &str, y: &str, ui: &dyn Ui| carry_out(Do::Rename(vec![(format!(r"{a}\{x}"), y.into())]), ui, &Live::default());
+    let ren = |x: &str, y: &str, ui: &dyn Ui| {
+        carry_out(Do::Rename(vec![(format!(r"{a}\{x}"), y.into())]), ui, &Live::default())
+    };
     put(&format!(r"{a}\one.txt"), "1");
     put(&format!(r"{a}\two.txt"), "2");
     fs::create_dir_all(format!(r"{a}\d1")).unwrap();
@@ -371,7 +421,12 @@ fn replacing_keeps_rights() {
     let (a, b) = (dir("acl", false), dir("aclto", false));
     put(&format!(r"{a}\f.txt"), "new");
     put(&format!(r"{b}\f.txt"), "old");
-    let ic = |extra: &[&str]| String::from_utf8_lossy(&std::process::Command::new("icacls").arg(format!(r"{b}\f.txt")).args(extra).output().unwrap().stdout).to_string();
+    let ic = |extra: &[&str]| {
+        String::from_utf8_lossy(
+            &std::process::Command::new("icacls").arg(format!(r"{b}\f.txt")).args(extra).output().unwrap().stdout,
+        )
+        .to_string()
+    };
     ic(&["/deny", "*S-1-5-32-546:(R)"]); // Guests
     assert!(ic(&[]).contains("(DENY)"));
     go(Act::Copy, &[&format!(r"{a}\f.txt")], &b, &script(Some(Pick::Replace), Answer::Cancel));
@@ -389,11 +444,20 @@ fn helper_understands_its_arguments() {
     put(&format!(r"{a}\gone.txt"), "x");
     let t = |s: String, d: String, pick| Task { src: s, dst: d, names: Names::Ask, pick };
     let v = vec![
-        (Act::Copy, t(format!(r"{a}\f 名.txt"), format!(r"{b}\f 名.txt"), Some(Pick::Replace))), (Act::Copy, t("folder".into(), format!(r"{b}\made"), None)),
-        (Act::Delete, t(format!(r"{a}\gone.txt"), String::new(), None)), (Act::Move, t(format!(r"{a}\f 名.txt"), format!(r"{b}\moved.txt"), None)),
+        (Act::Copy, t(format!(r"{a}\f 名.txt"), format!(r"{b}\f 名.txt"), Some(Pick::Replace))),
+        (Act::Copy, t("folder".into(), format!(r"{b}\made"), None)),
+        (Act::Delete, t(format!(r"{a}\gone.txt"), String::new(), None)),
+        (Act::Move, t(format!(r"{a}\f 名.txt"), format!(r"{b}\moved.txt"), None)),
     ];
     assert!(run_alone(&helper_args(&v)));
-    assert_eq!(tree(&b).into_iter().collect::<Vec<_>>(), [(r"\f 名.txt".into(), Some("new".into())), (r"\made".into(), None), (r"\moved.txt".into(), Some("new".into()))]);
+    assert_eq!(
+        tree(&b).into_iter().collect::<Vec<_>>(),
+        [
+            (r"\f 名.txt".into(), Some("new".into())),
+            (r"\made".into(), None),
+            (r"\moved.txt".into(), Some("new".into()))
+        ]
+    );
     assert!(tree(&a).is_empty());
     wipe(&a);
     wipe(&b);
@@ -425,7 +489,9 @@ fn random_trees_lose_nothing() {
         }
         let (x, y) = (tree(&a), tree(&b));
         let salt = rnd(1000);
-        let choose = move |p: &str| [Pick::Replace, Pick::Skip, Pick::Both][(p.bytes().map(|b| b as u64).sum::<u64>() + salt) as usize % 3];
+        let choose = move |p: &str| {
+            [Pick::Replace, Pick::Skip, Pick::Both][(p.bytes().map(|b| b as u64).sum::<u64>() + salt) as usize % 3]
+        };
         let (mut want_a, mut want_b) = (x.clone(), y.clone());
         for (p, v) in &x {
             let Some(v) = v else {
@@ -444,12 +510,17 @@ fn random_trees_lose_nothing() {
         }
         if act == Act::Move {
             // Folders go once they are empty.
-            while let Some(d) = want_a.iter().find(|(p, v)| v.is_none() && !want_a.keys().any(|k| k.starts_with(&format!("{p}\\")))).map(|x| x.0.clone()) {
+            while let Some(d) = want_a
+                .iter()
+                .find(|(p, v)| v.is_none() && !want_a.keys().any(|k| k.starts_with(&format!("{p}\\"))))
+                .map(|x| x.0.clone())
+            {
                 want_a.remove(&d);
             }
         }
         let root = b.clone();
-        let ui = Script { pick: Box::new(move |c| Some(choose(&c.dst.path[root.len()..]))), ..script(None, Answer::Cancel) };
+        let ui =
+            Script { pick: Box::new(move |c| Some(choose(&c.dst.path[root.len()..]))), ..script(None, Answer::Cancel) };
         let d = go(act, &[&format!(r"{a}\t")], &b, &ui);
         assert!(d.error.is_none(), "{:?}", d.error);
         assert_eq!(tree(&b), want_b, "round {round} {act:?} destination");
@@ -458,7 +529,8 @@ fn random_trees_lose_nothing() {
         if act == Act::Move && !x.iter().any(|(p, v)| v.is_some() && y.contains_key(p) && choose(p) == Pick::Replace) {
             let r = carry_out(Do::Undo(d.undo), &Quiet, &Live::default());
             assert!(r.error.is_none(), "{:?}", r.error);
-            let files = |t: BTreeMap<String, Option<String>>| t.into_iter().filter(|x| x.1.is_some()).collect::<Vec<_>>();
+            let files =
+                |t: BTreeMap<String, Option<String>>| t.into_iter().filter(|x| x.1.is_some()).collect::<Vec<_>>();
             assert_eq!(files(tree(&a)), files(x), "round {round} undone");
         }
         wipe(&a);
@@ -534,7 +606,7 @@ fn into_a_zip() {
     assert!(r.error.is_none() && members(&z).contains(&"s/b (2).txt".into()));
     // Not into itself, and a cancel changes nothing.
     let was = fs::read(&z).unwrap();
-    assert!(take_it(&[d.clone()], &z, false, &Quiet).error.is_some());
+    assert!(take_it(std::slice::from_ref(&d), &z, false, &Quiet).error.is_some());
     assert!(take_it(&[format!("{d}\\s")], &z, true, &script(None, Answer::Cancel)).error.is_some());
     assert_eq!(fs::read(&z).unwrap(), was);
     assert_eq!(get(&format!("{d}\\s\\n.txt")).unwrap(), "n");
@@ -587,7 +659,12 @@ fn incoming_files_do_not_replace_each_other() {
             put(&format!(r"{a}\1\x.txt"), "one");
             put(&format!(r"{a}\2\x.txt"), "two");
             put(&format!(r"{b}\x.txt"), "old");
-            let ui = Script { pick: Box::new(|c| Some(if c.src.path.contains(r"\1\") { Pick::Replace } else { Pick::Skip })), answer: Answer::Cancel, yes: true, asked: Default::default() };
+            let ui = Script {
+                pick: Box::new(|c| Some(if c.src.path.contains(r"\1\") { Pick::Replace } else { Pick::Skip })),
+                answer: Answer::Cancel,
+                yes: true,
+                asked: Default::default(),
+            };
             go(act, &items, &b, &ui);
             assert_eq!(tree(&b).into_values().flatten().collect::<Vec<_>>(), ["one"]);
             assert_eq!(get(&all[1]).as_deref(), Some("two"));
@@ -617,8 +694,27 @@ fn extra_data_goes_along() {
             let ui = Script { yes, ..script(None, Answer::Cancel) };
             let o = Mutex::new(Outcome::default());
             let to = format!(r"{b}\{yes}");
-            let j = Job { act: Act::Move, ui: &ui, live: &Live::default(), out: &o, picks: HashMap::new(), wrote: Default::default(), streams: Mutex::new([(b.clone(), false), (to.clone(), false)].into()), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
-            j.work(vec![Node { src: format!(r"{a}\d"), dst: to.clone(), names: Names::Ask, pick: None, top: true, record: true, cross: true }]);
+            let j = Job {
+                act: Act::Move,
+                ui: &ui,
+                live: &Live::default(),
+                out: &o,
+                picks: HashMap::new(),
+                wrote: Default::default(),
+                streams: Mutex::new([(b.clone(), false), (to.clone(), false)].into()),
+                memory: Default::default(),
+                big: Mutex::new(()),
+                serial: AtomicU64::new(0),
+            };
+            j.work(vec![Node {
+                src: format!(r"{a}\d"),
+                dst: to.clone(),
+                names: Names::Ask,
+                pick: None,
+                top: true,
+                record: true,
+                cross: true,
+            }]);
             assert_eq!((meta(&to).is_ok(), meta(&format!(r"{a}\d\f.txt")).is_ok()), (yes, !yes));
         }
         wipe(&a);
@@ -675,7 +771,10 @@ fn an_earlier_version_comes_back() {
 
 #[test]
 fn what_the_administrator_copy_reports() {
-    let v = vec![Undo::MoveBack { at: r"C:\a b\ü".into(), dir: r"\\h\s".into(), name: "n".into() }, Undo::Remove { at: r"D:\x".into() }];
+    let v = vec![
+        Undo::MoveBack { at: r"C:\a b\ü".into(), dir: r"\\h\s".into(), name: "n".into() },
+        Undo::Remove { at: r"D:\x".into() },
+    ];
     assert_eq!(unpack(&pack(&v)), v);
     let b = pack(&v);
     assert!(unpack(&b[..b.len() - 3]).is_empty(), "half a report counts for nothing");

@@ -50,7 +50,10 @@ impl Loc {
             BACKGROUNDS => "Backgrounds".into(),
             LIBRARIES => "Libraries".into(),
             LINUX => "Linux".into(),
-            p if p.starts_with("::") => shell::Pidl::parse(p).ok().and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY)).unwrap_or_else(|| p.into()),
+            p if p.starts_with("::") => shell::Pidl::parse(p)
+                .ok()
+                .and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY))
+                .unwrap_or_else(|| p.into()),
             p if p.len() == 3 && p.ends_with(":\\") => drive_label(p),
             p => p.rsplit('\\').next().unwrap_or(p).to_string(),
         }
@@ -60,7 +63,9 @@ impl Loc {
             return None;
         }
         if self.path.starts_with("::") {
-            if self.path.contains('\\') && let [.., up, _] = &self.crumbs()[..] {
+            if self.path.contains('\\')
+                && let [.., up, _] = &self.crumbs()[..]
+            {
                 return Some(Loc { path: up.1.clone(), fs: !up.1.starts_with("::") });
             }
             return Some(Loc { path: THIS_PC.into(), fs: false });
@@ -78,13 +83,16 @@ impl Loc {
     pub fn crumbs(&self) -> Vec<(String, String)> {
         if self.path.starts_with("::") {
             // A library, a phone, a folder in them.
-            if self.path.contains('\\') && let Some(v) = way_to(&self.path) {
+            if self.path.contains('\\')
+                && let Some(v) = way_to(&self.path)
+            {
                 return v;
             }
             return vec![(self.title(), self.path.clone())];
         }
         let unc = self.path.starts_with(r"\\");
-        let mut out = vec![if unc { ("Network".into(), NETWORK.into()) } else { ("This PC".to_string(), THIS_PC.to_string()) }];
+        let mut out =
+            vec![if unc { ("Network".into(), NETWORK.into()) } else { ("This PC".to_string(), THIS_PC.to_string()) }];
         let mut acc = String::from(if unc { r"\\" } else { "" });
         for (i, p) in self.path.trim_start_matches('\\').split('\\').filter(|p| !p.is_empty()).enumerate() {
             if i > 0 {
@@ -113,7 +121,8 @@ fn way_to(path: &str) -> Option<Vec<(String, String)>> {
         let v = shell::way_to(&p).filter(|v| !v.is_empty());
         KNOWN.lock().unwrap().get_or_insert_default().insert(p, v.clone());
         v
-    }).flatten()
+    })
+    .flatten()
 }
 
 type Known = HashMap<String, (String, std::time::Instant)>;
@@ -152,7 +161,8 @@ pub fn label(root: &str) -> Option<String> {
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     let mut b = [0u16; 64];
     let w = engine::wide(root);
-    let ok = unsafe { GetVolumeInformationW(windows_core::PCWSTR(w.as_ptr()), Some(&mut b), None, None, None, None) }.is_ok();
+    let ok = unsafe { GetVolumeInformationW(windows_core::PCWSTR(w.as_ptr()), Some(&mut b), None, None, None, None) }
+        .is_ok();
     let n = String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
     (ok && !n.is_empty()).then_some(n)
 }
@@ -173,8 +183,14 @@ pub enum View {
 }
 /// In Explorer's Ctrl+Shift+1..8 order.
 pub const VIEWS: [(View, &str); 8] = [
-    (View::ExtraLarge, "Extra large icons"), (View::Large, "Large icons"), (View::Medium, "Medium icons"), (View::Small, "Small icons"),
-    (View::List, "List"), (View::Details, "Details"), (View::Tiles, "Tiles"), (View::Content, "Content"),
+    (View::ExtraLarge, "Extra large icons"),
+    (View::Large, "Large icons"),
+    (View::Medium, "Medium icons"),
+    (View::Small, "Small icons"),
+    (View::List, "List"),
+    (View::Details, "Details"),
+    (View::Tiles, "Tiles"),
+    (View::Content, "Content"),
 ];
 impl View {
     pub fn icon(self) -> f32 {
@@ -283,7 +299,9 @@ impl Col {
     }
     /// Explorer starts dates and sizes with the largest first.
     pub fn starts_desc(self) -> bool {
-        matches!(self, Col::Modified | Col::Created) || self.number() || matches!(self, Col::Prop(i) if PROPS[i as usize].key.contains("Date"))
+        matches!(self, Col::Modified | Col::Created)
+            || self.number()
+            || matches!(self, Col::Prop(i) if PROPS[i as usize].key.contains("Date"))
     }
 }
 
@@ -307,10 +325,20 @@ impl Look {
     /// "view:columns,sort,descending,group", for the settings file and for a
     /// tab on its way to another window.
     pub fn text(&self) -> String {
-        let cols = self.cols.as_ref().map_or(String::new(), |c| format!(":{}", c.iter().map(|c| c.key()).collect::<Vec<_>>().join("+")));
-        let name = |s| match s { SortBy::Prop(i) => PROPS[i as usize].key.into(), s => format!("{s:?}") };
-        let sort = name(self.sort) + &self.then.map_or(String::new(), |(s, d)| format!("|{}{}", if d { ">" } else { "<" }, name(s)));
-        let group = match self.group { GroupBy::Prop(i) => PROPS[i as usize].key.into(), g => format!("{g:?}") };
+        let cols = self
+            .cols
+            .as_ref()
+            .map_or(String::new(), |c| format!(":{}", c.iter().map(|c| c.key()).collect::<Vec<_>>().join("+")));
+        let name = |s| match s {
+            SortBy::Prop(i) => PROPS[i as usize].key.into(),
+            s => format!("{s:?}"),
+        };
+        let sort = name(self.sort)
+            + &self.then.map_or(String::new(), |(s, d)| format!("|{}{}", if d { ">" } else { "<" }, name(s)));
+        let group = match self.group {
+            GroupBy::Prop(i) => PROPS[i as usize].key.into(),
+            g => format!("{g:?}"),
+        };
         format!("{:?}{cols},{sort},{},{group}", self.view, self.desc)
     }
     /// More may follow after a comma.
@@ -327,10 +355,33 @@ impl Look {
         }
         let view = VIEWS.iter().find(|x| format!("{:?}", x.0) == view)?.0;
         let (sort, then) = sort.split_once('|').map_or((sort, None), |x| (x.0, Some(x.1)));
-        let by = |sort: &str| [SortBy::Name, SortBy::Modified, SortBy::Type, SortBy::Size, SortBy::Created, SortBy::Status].into_iter().find(|x| format!("{x:?}") == sort).or_else(|| columns::index(sort).map(SortBy::Prop));
+        let by = |sort: &str| {
+            [SortBy::Name, SortBy::Modified, SortBy::Type, SortBy::Size, SortBy::Created, SortBy::Status]
+                .into_iter()
+                .find(|x| format!("{x:?}") == sort)
+                .or_else(|| columns::index(sort).map(SortBy::Prop))
+        };
         let then = then.and_then(|t| Some((by(t.get(1..)?)?, t.starts_with('>'))));
-        let group = [GroupBy::Name, GroupBy::Modified, GroupBy::Type, GroupBy::Size, GroupBy::Created, GroupBy::Month, GroupBy::Status].into_iter().find(|x| format!("{x:?}") == group).or_else(|| columns::index(group).map(GroupBy::Prop));
-        Some(Look { cols, view, sort: by(sort).unwrap_or(SortBy::Name), desc: desc == "true", then, group: group.unwrap_or(GroupBy::None) })
+        let group = [
+            GroupBy::Name,
+            GroupBy::Modified,
+            GroupBy::Type,
+            GroupBy::Size,
+            GroupBy::Created,
+            GroupBy::Month,
+            GroupBy::Status,
+        ]
+        .into_iter()
+        .find(|x| format!("{x:?}") == group)
+        .or_else(|| columns::index(group).map(GroupBy::Prop));
+        Some(Look {
+            cols,
+            view,
+            sort: by(sort).unwrap_or(SortBy::Name),
+            desc: desc == "true",
+            then,
+            group: group.unwrap_or(GroupBy::None),
+        })
     }
 }
 
@@ -399,9 +450,46 @@ pub struct Tab {
 impl Tab {
     pub fn new(id: u64, loc: Loc, look: Look) -> Tab {
         Tab {
-            id, title: loc.title(), loc, back: vec![], fwd: vec![], list: Default::default(), virt: Default::default(), zip: None, types: vec![], type_names: vec![], order: vec![], groups: vec![],
-            sel: vec![], sel_count: 0, focus: 0, anchor: 0, scroll: 0.0, pan: 0.0, chosen: false, again: false, look, query: String::new(), flat: false, searching: false, loading: true, error: None, note: String::new(), generation: 0,
-            cancel: Default::default(), watch: Default::default(), in_sync: false, folder_states: HashMap::new(), sizes: false, pending: None, places: HashMap::new(), restore: None, folded: HashSet::new(), filter: None, props: HashMap::new(), asked: HashSet::new(),
+            id,
+            title: loc.title(),
+            loc,
+            back: vec![],
+            fwd: vec![],
+            list: Default::default(),
+            virt: Default::default(),
+            zip: None,
+            types: vec![],
+            type_names: vec![],
+            order: vec![],
+            groups: vec![],
+            sel: vec![],
+            sel_count: 0,
+            focus: 0,
+            anchor: 0,
+            scroll: 0.0,
+            pan: 0.0,
+            chosen: false,
+            again: false,
+            look,
+            query: String::new(),
+            flat: false,
+            searching: false,
+            loading: true,
+            error: None,
+            note: String::new(),
+            generation: 0,
+            cancel: Default::default(),
+            watch: Default::default(),
+            in_sync: false,
+            folder_states: HashMap::new(),
+            sizes: false,
+            pending: None,
+            places: HashMap::new(),
+            restore: None,
+            folded: HashSet::new(),
+            filter: None,
+            props: HashMap::new(),
+            asked: HashSet::new(),
         }
     }
 
@@ -423,8 +511,25 @@ impl Tab {
         }
         if !self.searching {
             match self.loc.path.as_str() {
-                RECYCLE => return vec![Col::Name, p("System.Recycle.DeletedFrom"), p("System.Recycle.DateDeleted"), Col::Size, Col::Type, Col::Modified],
-                NETWORK => return vec![Col::Name, p("System.Category"), p("System.Computer.Workgroup"), p("System.NetworkLocation"), p("System.Devices.IpAddress")],
+                RECYCLE => {
+                    return vec![
+                        Col::Name,
+                        p("System.Recycle.DeletedFrom"),
+                        p("System.Recycle.DateDeleted"),
+                        Col::Size,
+                        Col::Type,
+                        Col::Modified,
+                    ];
+                }
+                NETWORK => {
+                    return vec![
+                        Col::Name,
+                        p("System.Category"),
+                        p("System.Computer.Workgroup"),
+                        p("System.NetworkLocation"),
+                        p("System.Devices.IpAddress"),
+                    ];
+                }
                 THIS_PC => return vec![Col::Name, Col::Type, p("System.Capacity"), p("System.FreeSpace")],
                 HOME => return vec![Col::Name, Col::Modified, Col::Folder],
                 _ => {}
@@ -443,7 +548,8 @@ impl Tab {
 
     /// The extra properties needed for what is shown, sorted and grouped by.
     pub fn wanted(&self) -> Vec<u8> {
-        let mut v: Vec<u8> = self.columns().iter().filter_map(|c| if let Col::Prop(i) = c { Some(*i) } else { None }).collect();
+        let mut v: Vec<u8> =
+            self.columns().iter().filter_map(|c| if let Col::Prop(i) = c { Some(*i) } else { None }).collect();
         if let SortBy::Prop(i) = self.look.sort {
             v.push(i);
         }
@@ -537,7 +643,10 @@ impl Tab {
         self.at(pos).is_some_and(|i| self.sel[i])
     }
     pub fn tiles_first(&self) -> bool {
-        self.loc.path == HOME && self.look.view == View::Details && self.look.group == GroupBy::None && self.groups.first().is_some_and(|g| g.0 == "Quick access")
+        self.loc.path == HOME
+            && self.look.view == View::Details
+            && self.look.group == GroupBy::None
+            && self.groups.first().is_some_and(|g| g.0 == "Quick access")
     }
     /// Click or arrow onto `pos` with Explorer's modifier rules.
     pub fn select(&mut self, pos: usize, ctrl: bool, shift: bool) {
@@ -582,7 +691,8 @@ impl Tab {
         // Two things in the Recycle Bin can have the same name, so what was
         // selected is told apart by its full path there.
         let by_name = self.pending.is_some();
-        let id = |t: &Tab, i: usize| t.virt.get(i).filter(|_| !by_name).map_or_else(|| t.list.name(i), |v| v.parse.clone());
+        let id =
+            |t: &Tab, i: usize| t.virt.get(i).filter(|_| !by_name).map_or_else(|| t.list.name(i), |v| v.parse.clone());
         let keep: std::collections::HashSet<String> = match &self.pending {
             Some((n, _)) => n.iter().cloned().collect(),
             None => self.selected().into_iter().map(|i| id(self, i)).collect(),
@@ -619,14 +729,23 @@ impl Tab {
         (self.focus, self.anchor) = (f, a);
     }
     /// Sort by one column. Gives back the number by which an item was placed.
-    fn by_column(&self, l: &Listing, order: &mut [u32], by: SortBy, desc: bool, rank: &[u64]) -> Box<dyn Fn(usize) -> u64> {
+    fn by_column(
+        &self,
+        l: &Listing,
+        order: &mut [u32],
+        by: SortBy,
+        desc: bool,
+        rank: &[u64],
+    ) -> Box<dyn Fn(usize) -> u64> {
         let ranks: Vec<u64> = match by {
             SortBy::Prop(k) => {
-                let val = |i: u32| self.prop(i as usize, k).map_or((0, vec![]), |v| {
-                    let mut s = vec![];
-                    engine::sort_key(&v.text.encode_utf16().collect::<Vec<_>>(), &mut s);
-                    (v.num, s)
-                });
+                let val = |i: u32| {
+                    self.prop(i as usize, k).map_or((0, vec![]), |v| {
+                        let mut s = vec![];
+                        engine::sort_key(&v.text.encode_utf16().collect::<Vec<_>>(), &mut s);
+                        (v.num, s)
+                    })
+                };
                 let mut v: Vec<((u64, Vec<u8>), u32)> = (0..l.len() as u32).map(|i| (val(i), i)).collect();
                 v.sort();
                 let mut by_item = vec![0u64; l.len()];
@@ -644,20 +763,28 @@ impl Tab {
         if self.look.then.is_none() {
             return Box::new(|_| 0);
         }
-        let v: Vec<u64> = (0..l.len()).map(|i| engine::sort_value(&l.entries[i], by, self.in_sync).unwrap_or_else(|| ranks.get(i).copied().unwrap_or(i as u64))).collect();
+        let v: Vec<u64> = (0..l.len())
+            .map(|i| {
+                engine::sort_value(&l.entries[i], by, self.in_sync)
+                    .unwrap_or_else(|| ranks.get(i).copied().unwrap_or(i as u64))
+            })
+            .collect();
         Box::new(move |i| v[i])
     }
     fn put_in_order(&mut self, hidden: bool, superhidden: bool) {
         let l = self.list.clone();
         self.index_types();
-        self.order = (0..l.len() as u32).filter(|&i| {
-            let a = l.entries[i as usize].attrs;
-            let sys = a & (engine::ATTR_HIDDEN | engine::ATTR_SYSTEM) == engine::ATTR_HIDDEN | engine::ATTR_SYSTEM;
-            (hidden || a & engine::ATTR_HIDDEN == 0) && (superhidden || !sys)
-        }).collect();
+        self.order = (0..l.len() as u32)
+            .filter(|&i| {
+                let a = l.entries[i as usize].attrs;
+                let sys = a & (engine::ATTR_HIDDEN | engine::ATTR_SYSTEM) == engine::ATTR_HIDDEN | engine::ATTR_SYSTEM;
+                (hidden || a & engine::ATTR_HIDDEN == 0) && (superhidden || !sys)
+            })
+            .collect();
         if let Some((by, want)) = &self.filter {
             let now = now_filetime();
-            let keep: Vec<u32> = self.order.iter().copied().filter(|&i| want.contains(&self.bucket(*by, &l, i, now).1)).collect();
+            let keep: Vec<u32> =
+                self.order.iter().copied().filter(|&i| want.contains(&self.bucket(*by, &l, i, now).1)).collect();
             self.order = keep;
         }
         // Rank types by display name so "Type" sorts by what the user reads.
@@ -676,13 +803,24 @@ impl Tab {
         let value = self.by_column(&l, &mut order, self.look.sort, self.look.desc, &rank);
         if let Some(place) = second {
             // Among those the first column finds equal, the second decides.
-            order.chunk_by_mut(|&a, &b| l.entries[a as usize].is_dir() == l.entries[b as usize].is_dir() && value(a as usize) == value(b as usize)).for_each(|c| c.sort_by_key(|&i| place[i as usize]));
+            order
+                .chunk_by_mut(|&a, &b| {
+                    l.entries[a as usize].is_dir() == l.entries[b as usize].is_dir()
+                        && value(a as usize) == value(b as usize)
+                })
+                .for_each(|c| c.sort_by_key(|&i| place[i as usize]));
         }
         drop(value);
         self.order = order;
         if self.loc.path == THIS_PC && self.look.sort == SortBy::Name {
             // Drives go by their letter, whatever they are called.
-            let letter = |i: u32| self.virt.get(i as usize).map(|v| v.parse.as_bytes()).filter(|p| p.len() == 3 && p[1] == b':').map_or(255, |p| p[0]);
+            let letter = |i: u32| {
+                self.virt
+                    .get(i as usize)
+                    .map(|v| v.parse.as_bytes())
+                    .filter(|p| p.len() == 3 && p[1] == b':')
+                    .map_or(255, |p| p[0])
+            };
             let mut o = std::mem::take(&mut self.order);
             o.sort_by_key(|&i| if self.look.desc { 255 - letter(i) } else { letter(i) });
             self.order = o;
@@ -690,12 +828,15 @@ impl Tab {
         self.group(&l);
         if self.loc.path == HOME && self.look.group == GroupBy::None {
             // Pinned folders in their pinned order, then recent files.
-            let (mut pins, files): (Vec<u32>, Vec<u32>) = self.order.iter().partition(|&&i| l.entries[i as usize].is_dir());
+            let (mut pins, files): (Vec<u32>, Vec<u32>) =
+                self.order.iter().partition(|&&i| l.entries[i as usize].is_dir());
             pins.sort_unstable();
             let n = pins.len();
-            let (best, files): (Vec<u32>, Vec<u32>) = files.into_iter().partition(|&i| self.virt.get(i as usize).is_some_and(|v| v.pinned));
+            let (best, files): (Vec<u32>, Vec<u32>) =
+                files.into_iter().partition(|&i| self.virt.get(i as usize).is_some_and(|v| v.pinned));
             let k = n + best.len();
-            for (name, start, len) in [("Quick access", 0, n), ("Favorites", n, best.len()), ("Recent", k, files.len())] {
+            for (name, start, len) in [("Quick access", 0, n), ("Favorites", n, best.len()), ("Recent", k, files.len())]
+            {
                 if len > 0 {
                     self.groups.push((name.into(), Section { start, len }));
                 }
@@ -705,7 +846,11 @@ impl Tab {
             self.order = pins;
         }
         if self.loc.path == THIS_PC && self.look.group == GroupBy::None && !self.searching {
-            let away = |i: u32| self.virt.get(i as usize).is_some_and(|v| v.parse.starts_with(r"\\") || v.parse.len() == 3 && is_remote(&v.parse));
+            let away = |i: u32| {
+                self.virt
+                    .get(i as usize)
+                    .is_some_and(|v| v.parse.starts_with(r"\\") || v.parse.len() == 3 && is_remote(&v.parse))
+            };
             let drive = |i: u32| self.virt.get(i as usize).is_some_and(|v| !v.is_fs || v.parse.len() == 3);
             let (net, here): (Vec<u32>, Vec<u32>) = self.order.iter().partition(|&&i| away(i));
             let (drives, folders): (Vec<u32>, Vec<u32>) = here.into_iter().partition(|&i| drive(i));
@@ -860,7 +1005,20 @@ fn month_bucket(t: i64) -> (u32, String) {
         return (0, "Unspecified".into());
     }
     let (y, m) = crate::query::month_of((t + local_offset()).div_euclid(DAY));
-    const NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     ((y * 12 + m) as u32, format!("{} {y}", NAMES[m as usize - 1]))
 }
 /// What Windows calls a drive: 2 can be taken out, 3 is fixed, 4 is remote, 5 is for discs.
@@ -925,7 +1083,23 @@ pub fn layout(t: &Tab, w: f32, h: f32, compact: bool) -> Layout {
     let n = t.order.len();
     if v == View::List {
         let per = ((h / ch) as usize).max(1);
-        return Layout { cell_w: cw, cell_h: ch, across: per, sideways: true, total: n.div_ceil(per) as f32 * cw, secs: vec![Sec { group: None, s: Section { start: 0, len: n }, y: 0.0, view: v, w: cw, h: ch, across: per, folded: false }] };
+        return Layout {
+            cell_w: cw,
+            cell_h: ch,
+            across: per,
+            sideways: true,
+            total: n.div_ceil(per) as f32 * cw,
+            secs: vec![Sec {
+                group: None,
+                s: Section { start: 0, len: n },
+                y: 0.0,
+                view: v,
+                w: cw,
+                h: ch,
+                across: per,
+                folded: false,
+            }],
+        };
     }
     let across = ((w / cw) as usize).max(1);
     let mut y = 0.0;
@@ -960,7 +1134,12 @@ impl Layout {
     }
     pub fn cell(&self, pos: usize) -> R {
         if self.sideways {
-            return r((pos / self.across) as f32 * self.cell_w, (pos % self.across) as f32 * self.cell_h, self.cell_w, self.cell_h);
+            return r(
+                (pos / self.across) as f32 * self.cell_w,
+                (pos % self.across) as f32 * self.cell_h,
+                self.cell_w,
+                self.cell_h,
+            );
         }
         let k = self.sec_of(pos);
         let c = &self.secs[k];
@@ -975,12 +1154,16 @@ impl Layout {
             let b = ((q.right().max(0.0) / self.cell_w) as usize + 1) * self.across;
             return vec![a.min(n)..b.min(n)];
         }
-        self.secs.iter().filter(|c| !c.folded).filter_map(|Sec { s, y, h, across, .. }| {
-            let rows = s.len.div_ceil(*across);
-            let a = (((q.y - y) / h).floor().max(0.0) as usize).min(rows);
-            let b = (((q.bottom() - y) / h).ceil().max(0.0) as usize).min(rows);
-            (a < b).then(|| s.start + a * across..s.start + (b * across).min(s.len))
-        }).collect()
+        self.secs
+            .iter()
+            .filter(|c| !c.folded)
+            .filter_map(|Sec { s, y, h, across, .. }| {
+                let rows = s.len.div_ceil(*across);
+                let a = (((q.y - y) / h).floor().max(0.0) as usize).min(rows);
+                let b = (((q.bottom() - y) / h).ceil().max(0.0) as usize).min(rows);
+                (a < b).then(|| s.start + a * across..s.start + (b * across).min(s.len))
+            })
+            .collect()
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
         self.range(r(x, y, 0.1, 0.1)).into_iter().flatten().find(|&p| self.cell(p).has(x, y))
@@ -1087,7 +1270,13 @@ mod tests {
     fn listing(names: &[&str]) -> Listing {
         let mut l = Listing::default();
         for n in names {
-            let attrs = if n.starts_with('d') { ATTR_DIR } else if n.starts_with('.') { engine::ATTR_HIDDEN } else { 0x20 };
+            let attrs = if n.starts_with('d') {
+                ATTR_DIR
+            } else if n.starts_with('.') {
+                engine::ATTR_HIDDEN
+            } else {
+                0x20
+            };
             l.push(&n.encode_utf16().collect::<Vec<_>>(), Entry { attrs, ..Default::default() });
         }
         l
@@ -1118,7 +1307,16 @@ mod tests {
     /// select the second as well.
     #[test]
     fn same_names_are_told_apart() {
-        let v = |p: &str| VirtualItem { pidl: shell::Pidl(std::ptr::null_mut()), parse: p.into(), is_fs: true, folder: false, type_name: String::new(), space: None, props: vec![], pinned: false };
+        let v = |p: &str| VirtualItem {
+            pidl: shell::Pidl(std::ptr::null_mut()),
+            parse: p.into(),
+            is_fs: true,
+            folder: false,
+            type_name: String::new(),
+            space: None,
+            props: vec![],
+            pinned: false,
+        };
         let all = || vec![v("C:\\bin\\1"), v("C:\\bin\\2"), v("C:\\bin\\3")];
         let mut t = tab(&[], View::Details);
         t.adopt(listing(&["r.txt", "r.txt", "s.txt"]), all(), false, false);
@@ -1218,7 +1416,8 @@ mod tests {
         for (i, (size, when)) in [(5, 1), (9, 2), (5, 3), (9, 4)].into_iter().enumerate() {
             (l.entries[i].size, l.entries[i].modified) = (size, when);
         }
-        t.look = Look { sort: SortBy::Size, desc: false, then: Some((SortBy::Modified, true)), ..Look::new(View::Details) };
+        t.look =
+            Look { sort: SortBy::Size, desc: false, then: Some((SortBy::Modified, true)), ..Look::new(View::Details) };
         t.arrange(false, false);
         assert_eq!(t.order, [2, 0, 3, 1]);
         assert_eq!(Look::parse(&t.look.text()), Some(t.look.clone()));
