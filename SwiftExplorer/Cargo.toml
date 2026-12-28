@@ -1,9 +1,10 @@
 [package]
 name = "swiftexplorer"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 description = "A fast, native file manager for Windows 11 that can stand in for File Explorer"
-repository = "https://github.com/Hobby-Coder-Person/SwiftExplorer"
+repository.workspace = true
+license.workspace = true
 readme = "README.md"
 publish = false
 
@@ -20,12 +21,12 @@ name = "bench"
 path = "src/bin/bench.rs"
 
 [dependencies]
-windows-core = "0.101.0"
-windows-numerics = "0.101.0"
+windows-core.workspace = true
+windows-numerics.workspace = true
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [dependencies.windows]
-version = "0.101.0"
+workspace = true
 features = [
   "Data_Json",
   "Data_Pdf",
@@ -92,28 +93,5 @@ features = [
   "Win32_UI_WindowsAndMessaging",
 ]
 
-[lints.clippy]
-# Readable as they are; the suggested forms say no more.
-chunks_exact_to_as_chunks = "allow"
-type_complexity = "allow"
-too_many_arguments = "allow"
-needless_range_loop = "allow"
-single_range_in_vec_init = "allow"
-manual_checked_ops = "allow"
-
-[profile.release]
-opt-level = 3
-lto = "fat"
-codegen-units = 1
-panic = "abort"
-debug = 1
-
-[profile.dev]
-opt-level = 1
-
-# Optimised but quick to link, for day-to-day runs: cargo run --profile fast
-[profile.fast]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
+[lints]
+workspace = true

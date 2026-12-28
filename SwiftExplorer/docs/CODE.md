@@ -51,6 +51,8 @@ The icon is drawn by `assets/make_icon.py`.
 
 ## Checks
 
+Run these in the `SwiftExplorer` folder:
+
     cargo test --lib
     cargo run --profile fast --example verify_sort      order against the shell
     cargo run --profile fast --example verify_cloud     OneDrive status against the shell

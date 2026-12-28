@@ -34,9 +34,18 @@ impl Ui for Script {
 fn script(p: Option<Pick>, answer: Answer) -> Script {
     Script { pick: Box::new(move |_| p), answer, yes: true, asked: Default::default() }
 }
+/// Where Cargo put this test program: on the drive of the project.
+fn built() -> PathBuf {
+    std::env::current_exe().unwrap().parent().unwrap().to_path_buf()
+}
+/// Whether the project and temp are on different drives. Moving between them is a copy only then.
+fn two_drives() -> bool {
+    let drive = |p: PathBuf| p.components().next().unwrap().as_os_str().to_ascii_lowercase();
+    drive(built()) != drive(std::env::temp_dir())
+}
 /// A new folder in temp, or on the drive this project is on.
 fn dir(tag: &str, other: bool) -> String {
-    let base = if other { PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target") } else { std::env::temp_dir() };
+    let base = if other { built() } else { std::env::temp_dir() };
     let d = base.join(format!("swx_f_{tag}_{}", std::process::id()));
     fs::create_dir_all(&d).unwrap();
     d.canonicalize().unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_string()
@@ -204,7 +213,7 @@ fn failures_leave_the_old_file() {
         drop(lock);
         assert_eq!((get(&src).unwrap(), get(&dst).unwrap()), ("new".into(), "old".into()));
     }
-    // Readable but not deletable: the copy arrives and the source stays.
+    // Readable but not deletable: the source stays. Between drives a copy arrives.
     fs::remove_file(&dst).unwrap();
     let lock = fs::File::options().read(true).share_mode(1).open(&src).unwrap();
     let ui = script(None, Answer::Skip);
@@ -212,7 +221,8 @@ fn failures_leave_the_old_file() {
     println!("{:?}", ui.asked);
     assert!(d.error.is_some());
     drop(lock);
-    assert_eq!((get(&src).unwrap(), get(&dst).unwrap()), ("new".into(), "new".into()));
+    assert_eq!(get(&src).as_deref(), Some("new"));
+    assert_eq!(get(&dst).as_deref(), two_drives().then_some("new"));
     wipe(&a);
     wipe(&b);
 }
@@ -220,6 +230,9 @@ fn failures_leave_the_old_file() {
 #[test]
 fn cancel_in_the_middle() {
     for act in [Act::Copy, Act::Move] {
+        if act == Act::Move && !two_drives() {
+            continue; // done at once, with no middle
+        }
         for old in [false, true] {
             let (a, b) = (dir("stop", false), dir("stopto", true));
             let (src, dst) = (format!(r"{a}\big.bin"), format!(r"{b}\big.bin"));

@@ -23,7 +23,9 @@ moves and deletes real files, so keep a backup of anything that matters.
 
 You need Windows 11, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 
-    cargo build --release
+From the top folder of this repository:
+
+    cargo build --release -p swiftexplorer
     target\release\swiftexplorer.exe [folder ...]
 
 `--time` prints how long the start and each folder took. Settings are kept in
