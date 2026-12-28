@@ -29,6 +29,17 @@ pub fn extended(path: &str) -> Vec<u16> {
     }
 }
 
+/// End this process at once.
+pub fn leave() -> ! {
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
 /// Cloud placeholders are disguised as plain files unless a process opts in.
 pub fn expose_placeholders() {
     unsafe {
@@ -225,6 +236,8 @@ pub enum SortBy {
     Size,
     Created,
     Status,
+    /// One of `columns::PROPS`.
+    Prop(u8),
 }
 
 const KEY_FLAGS: u32 = LCMAP_SORTKEY | NORM_IGNORECASE.0 | NORM_IGNOREKANATYPE.0 | NORM_IGNOREWIDTH.0 | SORT_DIGITSASNUMBERS.0;
@@ -313,7 +326,7 @@ pub fn sort(l: &Listing, idx: &mut [u32], by: SortBy, desc: bool, type_rank: &(d
                         SortBy::Modified => e.modified as u64,
                         SortBy::Created => e.created as u64,
                         SortBy::Size => e.size,
-                        SortBy::Type => type_rank(i as usize),
+                        SortBy::Type | SortBy::Prop(_) => type_rank(i as usize),
                         SortBy::Status => crate::cloud::state(e.attrs, e.tag, in_sync_root) as u64,
                     };
                     Key { group: !e.is_dir() as u8, num, prefix: u64::from_be_bytes(p), name, idx: i }
@@ -365,10 +378,12 @@ pub fn matches(pattern: &[char], name: &[char]) -> bool {
 /// cloud folders are searched, since listing one does not download files.
 pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: &(dyn Fn(Listing) + Sync)) {
     use std::sync::{Condvar, Mutex};
-    let pattern: Vec<char> = query.to_lowercase().chars().collect();
-    let state = Mutex::new((vec![String::new()], 0usize)); // relative dirs, busy workers
+    let q = crate::query::Query::new(query);
+    // Without a root, every fixed drive; results are then full paths.
+    let first = if root.is_empty() { fixed_drives() } else { vec![String::new()] };
+    let under = |rel: &str| if root.is_empty() { rel.to_string() } else { format!("{}\\{rel}", root.trim_end_matches('\\')) };
+    let state = Mutex::new((first, 0usize)); // relative dirs, busy workers
     let cv = Condvar::new();
-    let root = root.trim_end_matches('\\');
     let n = std::thread::available_parallelism().map_or(4, |c| c.get()).min(12);
     std::thread::scope(|s| {
         for _ in 0..n {
@@ -394,7 +409,7 @@ pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: 
                     };
                     let mut subs = Vec::new();
                     let mut hits = Listing::default();
-                    if let Ok(l) = list_dir(&format!("{root}\\{rel}"), cancel, |_| true) {
+                    if let Ok(l) = list_dir(&under(&rel), cancel, |_| true) {
                         for i in 0..l.len() {
                             let e = l.entries[i];
                             if !hidden && e.attrs & ATTR_HIDDEN != 0 {
@@ -403,7 +418,7 @@ pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: 
                             let name = l.name(i);
                             let full = if rel.is_empty() { name.clone() } else { format!("{rel}\\{name}") };
                             let low: Vec<char> = name.to_lowercase().chars().collect();
-                            if matches(&pattern, &low) {
+                            if q.hit(&low, &e, &|| under(&full)) {
                                 hits.push(&full.encode_utf16().collect::<Vec<_>>(), e);
                             }
                             let link = e.attrs & ATTR_REPARSE != 0 && !crate::cloud::is_cloud_tag(e.tag);
@@ -423,6 +438,13 @@ pub fn search(root: &str, query: &str, hidden: bool, cancel: &AtomicBool, sink: 
             });
         }
     });
+}
+
+pub fn fixed_drives() -> Vec<String> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    let m = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|i| m >> i & 1 == 1).map(|i| format!("{}:", (b'A' + i) as char))
+        .filter(|d| unsafe { GetDriveTypeW(PCWSTR(wide(&format!("{d}\\")).as_ptr())) } == 3).collect()
 }
 
 pub fn format_size(bytes: u64) -> String {

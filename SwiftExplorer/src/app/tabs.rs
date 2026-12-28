@@ -156,8 +156,7 @@ impl App {
 /// A tab as text, a field per line, no longer than `room` bytes: the selection
 /// goes first if it does not fit, then the oldest history.
 pub fn pack(t: &Tab, room: usize) -> String {
-    let l = &t.look;
-    let mut s = format!("path\t{}\nlook\t{:?},{:?},{},{:?}\nscroll\t{}\n", t.loc.path, l.view, l.sort, l.desc, l.group, t.scroll);
+    let mut s = format!("path\t{}\nlook\t{}\nscroll\t{}\n", t.loc.path, t.look.text(), t.scroll);
     if t.searching {
         s += &format!("find\t{}\n", t.query);
     }
@@ -179,7 +178,7 @@ pub fn pack(t: &Tab, room: usize) -> String {
 pub fn unpack(s: &str, id: u64) -> Option<Tab> {
     let all = |k: &str| s.lines().filter_map(|l| l.split_once('\t').filter(|x| x.0 == k).map(|x| x.1)).collect::<Vec<_>>();
     let one = |k: &str| all(k).first().copied();
-    let mut t = Tab::new(id, Loc::new(one("path").filter(|p| !p.is_empty())?), parse_look(one("look")?)?);
+    let mut t = Tab::new(id, Loc::new(one("path").filter(|p| !p.is_empty())?), Look::parse(one("look")?)?);
     let steps = |k: &str| all(k).into_iter().rev().map(Loc::new).collect::<Vec<_>>();
     (t.back, t.fwd) = (steps("back"), steps("fwd"));
     t.restore = one("scroll").and_then(|v| v.parse().ok()).filter(|v: &f32| v.is_finite());
@@ -421,7 +420,7 @@ mod tests {
     use super::*;
     #[test]
     fn tab_as_text() {
-        let look = Look { view: View::Tiles, sort: SortBy::Size, desc: true, group: GroupBy::Type };
+        let look = Look { cols: None, view: View::Tiles, sort: SortBy::Size, desc: true, group: GroupBy::Type };
         let mut t = Tab::new(1, Loc::new(r"C:\a b\ü, ='%"), look.clone());
         t.back = [THIS_PC, r"C:\", r"C:\a b"].map(Loc::new).into();
         t.fwd = vec![Loc::new(r"\\srv\share\x")];

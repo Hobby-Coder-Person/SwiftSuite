@@ -454,7 +454,7 @@ impl Index {
 
     /// Name search over the volume, limited to `under` (relative, may be empty).
     pub fn search(&self, query: &str, under: &str, hidden: bool, cancel: &AtomicBool, sink: &(dyn Fn(Listing) + Sync)) {
-        let pat: Vec<char> = query.to_lowercase().chars().collect();
+        let q = crate::query::Query::new(query);
         let mut prefix: Vec<char> = under.trim_matches('\\').to_lowercase().chars().collect();
         if !prefix.is_empty() {
             prefix.push('\\');
@@ -478,7 +478,8 @@ impl Index {
                         }
                         low.clear();
                         low.extend(char::decode_utf16(self.name(i).iter().copied()).map(|c| c.unwrap_or('\u{fffd}')).flat_map(char::to_lowercase));
-                        if !crate::engine::matches(&pat, &low) {
+                        let e = Entry { attrs: n.attrs, tag: n.tag, size: n.size, modified: n.modified, created: n.created, ..Default::default() };
+                        if !q.hit(&low, &e, &String::new) {
                             continue;
                         }
                         let Some(p) = self.path(i) else { continue };
@@ -490,7 +491,7 @@ impl Index {
                             }
                         }
                         let skip = if k > 0 { under.trim_matches('\\').encode_utf16().count() + 1 } else { 0 };
-                        hits.push(&p[skip..], Entry { attrs: n.attrs, tag: n.tag, size: n.size, modified: n.modified, created: n.created, ..Default::default() });
+                        hits.push(&p[skip..], e);
                     }
                     if !hits.is_empty() {
                         sink(hits);
@@ -652,7 +653,9 @@ pub mod helper {
         if !pipe.starts_with(r"\\.\pipe\swiftexplorer-") {
             return;
         }
-        let Ok(mut f) = File::options().read(true).write(true).open(pipe) else { return };
+        // Whoever listens may learn who we are, but not act with our rights.
+        const IDENTIFY: u32 = 1 << 16;
+        let Ok(mut f) = std::os::windows::fs::OpenOptionsExt::security_qos_flags(File::options().read(true).write(true), IDENTIFY).open(pipe) else { return };
         let mut c = [0u8];
         while f.read_exact(&mut c).is_ok() && c[0].is_ascii_alphabetic() {
             let r = match scan(&format!("{}:", c[0] as char)) {

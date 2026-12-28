@@ -99,3 +99,51 @@ the same text on its command line, which limits it to about 32,000 characters.
   mouse button is held, so posted messages cannot test it.
 - Windows sends the capturing window the real pointer position whenever windows
   below change. Simulated drags are only reliable on a desktop of their own.
+
+## Network
+
+- The Network folder finds devices within about 2 seconds, but its list only
+  ends after about 30. Explorer shows items as they arrive, and so do we.
+- The folder's own properties are nearly empty. Category, IP address and MAC
+  address can be asked for one at a time (`IShellItem2::GetProperty`, format
+  `656a3bb3-ecc0-43fd-8477-4ae0404a96cd`, 12292, 12297 and 12294). Maker and
+  model come from the device itself, by its UPnP identifier.
+- Names of shell places start with `::`, whose second letter looks like that of
+  a drive path. Test for `::` first.
+
+## Changes from outside
+
+- Registering for shell notifications on the Recycle Bin gave nothing when
+  files were recycled from here. The bin is a folder on each drive,
+  `$Recycle.Bin\<user's SID>`, and watching those works for everyone's changes.
+- Drives coming and going do arrive as shell notifications.
+
+## Zips and phones
+
+- Windows takes 2.2 s to list a zip of 10,000 files. Reading its table of
+  contents directly takes under 0.1 s, window included.
+- The shell's data object for things in a zip offers no file paths
+  (`CF_HDROP`), but `SHCreateShellItemArrayFromDataObject` gives their names.
+- A phone's files are named under This PC: `::{20D04FE0-...}\\\?\usb#...`. They
+  are read through `BHID_Stream`; the size has to be checked at the end, since
+  an unplugged phone looks like the end of the file.
+- Files taken out of a downloaded zip must be given its `Zone.Identifier`.
+
+## Home
+
+- "Unpin" (`unpinfromhome`) exists only on Home's own entry for a folder. The
+  same folder or drive found by its path fails with 0x80070483. Folders that
+  are there from use, not pinned, need `removefromhome`.
+
+## Previous versions and PDF
+
+- Dated snapshots are listed with `FSCTL_SRV_ENUMERATE_SNAPSHOTS` (0x144064)
+  on `\\localhost\X$\`, and restore points as `HarddiskVolumeShadowCopyN`.
+- Ending a process normally after `Windows.Data.Pdf` was used can hang, so the
+  program saves its settings and then ends itself.
+
+## Administrator steps
+
+- The elevated copy reports how to undo its work through a pipe that the asker
+  made. It opens the pipe with `SECURITY_IDENTIFICATION`, so a listener cannot
+  borrow its rights, and only the answer from that very process is believed.

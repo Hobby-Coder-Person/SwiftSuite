@@ -347,6 +347,9 @@ pub struct Detail {
 
 /// Every property the file has, in Windows' own order and wording.
 pub fn details(path: &str) -> Result<Vec<Detail>> {
+    if path.starts_with(crate::model::NETWORK) {
+        return device(path);
+    }
     let b = basic(path).unwrap_or_default();
     // Reading inside an online-only file would download it.
     let fast = b.attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0;
@@ -379,9 +382,7 @@ pub fn details(path: &str) -> Result<Vec<Detail>> {
             if d.GetPropertyKey(&mut key).is_err() || name.is_empty() {
                 continue;
             }
-            let value = store.GetValue(&key).ok().and_then(|v| PSFormatForDisplayAlloc(&key, &v, PDFF_DEFAULT).ok()).map(take).unwrap_or_default();
-            // Invisible direction marks surround dates.
-            let value: String = value.chars().filter(|c| !matches!(c, '\u{200e}' | '\u{200f}')).collect();
+            let value = store.GetValue(&key).map(|v| crate::columns::show(&key, &v)).unwrap_or_default();
             let editable = d.GetTypeFlags(PDTF_ISINNATE).is_ok_and(|f| !f.contains(PDTF_ISINNATE)) && can[n as usize];
             if !value.is_empty() || editable {
                 out.push(Detail { name, value, key: Some(key), editable });
@@ -392,6 +393,92 @@ pub fn details(path: &str) -> Result<Vec<Detail>> {
         out.pop();
     }
     Ok(out)
+}
+
+/// What a device on the network says about itself. Windows' folder knows little
+/// more than its address, so the device is asked as well.
+pub fn device(path: &str) -> Result<Vec<Detail>> {
+    use windows::Win32::Devices::Enumeration::Pnp::*;
+    use windows_core::{BSTR, GUID};
+    let i: IShellItem2 = shell::item_from_path(path)?.cast()?;
+    const PNPX: GUID = GUID::from_u128(0x656a3bb3_ecc0_43fd_8477_4ae0404a96cd);
+    let get = |k: PROPERTYKEY| unsafe { i.GetProperty(&k) }.map(|v| crate::columns::show(&k, &v)).unwrap_or_default();
+    let pnp = |pid| get(PROPERTYKEY { fmtid: PNPX, pid });
+    let id = path.rsplit_once("uuid:").map(|x| format!("uuid:{}", x.1)).unwrap_or_default();
+    let dev: Option<IUPnPDevice> = (!id.is_empty()).then(|| unsafe {
+        let f: IUPnPDeviceFinder = CoCreateInstance(&UPnPDeviceFinder, None, CLSCTX_ALL).ok()?;
+        f.FindByUDN(&BSTR::from(&id)).ok()
+    }).flatten();
+    let say = |f: &dyn Fn(&IUPnPDevice) -> Result<BSTR>, else_: String| dev.as_ref().and_then(|d| f(d).ok()).map(|s| String::from_utf16_lossy(&s)).filter(|s| !s.is_empty()).unwrap_or(else_);
+    let rows = unsafe {
+        [
+            ("Name", i.GetDisplayName(SIGDN_NORMALDISPLAY).map(take).unwrap_or_default()), ("Category", crate::columns::key_of("System.Category").map(get).unwrap_or_default()),
+            ("Manufacturer", say(&|d| d.ManufacturerName(), pnp(8192))), ("Model", say(&|d| d.ModelName(), pnp(8194))), ("Model number", say(&|d| d.ModelNumber(), pnp(8195))),
+            ("Description", say(&|d| d.Description(), String::new())), ("Serial number", say(&|d| d.SerialNumber(), pnp(12290))), (WEB_PAGE, say(&|d| d.PresentationURL(), pnp(8198))),
+            ("IP address", crate::columns::key_of("System.Devices.IpAddress").map(get).unwrap_or_default()), ("MAC address", pnp(12294)), ("Unique identifier", id),
+        ]
+    };
+    let mut out = vec![Detail { name: "Network device".into(), value: String::new(), key: None, editable: false }];
+    out.extend(rows.into_iter().filter(|r| !r.1.trim().is_empty()).map(|(n, v)| Detail { name: n.into(), value: v, key: Some(PROPERTYKEY::default()), editable: false }));
+    Ok(out)
+}
+const WEB_PAGE: &str = "Device web page";
+/// Where the device can be set up in a browser. A device can claim anything,
+/// so only web addresses count.
+pub fn device_page(path: &str) -> Option<String> {
+    let u = device(path).ok()?.into_iter().find(|d| d.name == WEB_PAGE)?.value;
+    let l = u.to_lowercase();
+    ((l.starts_with("http://") || l.starts_with("https://")) && !u.contains(['"', ' '])).then_some(u)
+}
+
+/// The names a folder is shared under. Read from where the server service
+/// keeps them, as its own list hides the paths from ordinary users.
+pub fn shares(path: &str) -> Vec<String> {
+    use windows::Win32::System::Registry::*;
+    let mut out = vec![];
+    unsafe {
+        let mut h = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, windows_core::w!(r"SYSTEM\CurrentControlSet\Services\LanmanServer\Shares"), None, KEY_READ, &mut h).is_err() {
+            return out;
+        }
+        for i in 0.. {
+            let (mut n, mut b) = ([0u16; 300], [0u16; 2048]);
+            let (mut nl, mut bl) = (300, size_of_val(&b) as u32);
+            let r = RegEnumValueW(h, i, Some(windows_core::PWSTR(n.as_mut_ptr())), &mut nl, None, None, Some(b.as_mut_ptr() as _), Some(&mut bl));
+            if r == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            let text = String::from_utf16_lossy(&b[..bl as usize / 2]);
+            if r.is_ok() && text.split('\0').any(|l| l.strip_prefix("Path=").is_some_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(path.trim_end_matches('\\')))) {
+                out.push(String::from_utf16_lossy(&n[..nl as usize]));
+            }
+        }
+        let _ = RegCloseKey(h);
+    }
+    out
+}
+
+/// Windows' "choose people to share with" window.
+pub fn share_wizard(owner: HWND, path: &str) {
+    use windows::Win32::System::LibraryLoader::*;
+    unsafe {
+        let Ok(m) = LoadLibraryW(windows_core::w!("ntshrui.dll")) else { return };
+        if let Some(f) = GetProcAddress(m, windows_core::s!("ShowShareFolderUIW")) {
+            let f: extern "system" fn(HWND, PCWSTR) -> windows_core::HRESULT = std::mem::transmute(f);
+            let _ = f(owner, PCWSTR(wide(path).as_ptr()));
+        }
+    }
+}
+
+/// Give a folder another icon, or its usual one back.
+pub fn set_folder_icon(path: &str, icon: Option<(&str, i32)>) -> Result<()> {
+    let mut w = icon.map(|x| wide(x.0)).unwrap_or(vec![0]);
+    let mut s = SHFOLDERCUSTOMSETTINGS { dwSize: size_of::<SHFOLDERCUSTOMSETTINGS>() as u32, dwMask: FCSM_ICONFILE, pszIconFile: windows_core::PWSTR(w.as_mut_ptr()), cchIconFile: 0, iIconIndex: icon.map_or(0, |x| x.1), ..Default::default() };
+    unsafe {
+        SHGetSetFolderCustomSettings(&mut s, PCWSTR(wide(path).as_ptr()), FCS_FORCEWRITE)?;
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Some(wide(path).as_ptr() as _), None);
+    }
+    Ok(())
 }
 
 pub fn set_detail(path: &str, key: &PROPERTYKEY, text: &str) -> Result<()> {
@@ -436,6 +523,24 @@ impl Drop for Desc {
         unsafe {
             LocalFree(Some(HLOCAL(self.0.0)));
         }
+    }
+}
+
+/// The user's identifier, which names their folder in each drive's bin.
+pub fn my_sid() -> Option<String> {
+    use windows::Win32::System::Threading::*;
+    unsafe {
+        let mut t = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
+        let (mut b, mut n) = ([0u64; 32], 0);
+        let ok = GetTokenInformation(t, TokenUser, Some(b.as_mut_ptr() as _), 256, &mut n);
+        let _ = CloseHandle(t);
+        ok.ok()?;
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW((*(b.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        LocalFree(Some(HLOCAL(s.0 as _)));
+        out
     }
 }
 
@@ -694,7 +799,7 @@ fn write_zip(out: &str, paths: &[String]) -> Result<()> {
     z.finish().map_err(fail)?.flush().map_err(fail)
 }
 
-fn local_time(t: i64) -> Option<SYSTEMTIME> {
+pub fn local_time(t: i64) -> Option<SYSTEMTIME> {
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let (mut u, mut l) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {

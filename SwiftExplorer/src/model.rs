@@ -1,16 +1,20 @@
 //! Tabs, folder contents, selection and layout. No drawing and no window calls,
 //! so everything here is unit tested.
 use crate::cloud::CloudState;
+use crate::columns::{self, PROPS, Val};
 use crate::engine::{self, Listing, SortBy};
 use crate::gfx::{R, r};
 use crate::shell::{self, VirtualItem};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 pub const HOME: &str = "::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
 pub const RECYCLE: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+pub const GALLERY: &str = "::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}";
+pub const LIBRARIES: &str = "::{031E4825-7B94-4DC3-B131-E946B44C8DD5}";
+pub const LINUX: &str = "::{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}";
 pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
 
 /// A place: a directory path, or a shell parsing name for anything virtual.
@@ -40,6 +44,9 @@ impl Loc {
             HOME => "Home".into(),
             RECYCLE => "Recycle Bin".into(),
             NETWORK => "Network".into(),
+            GALLERY => "Gallery".into(),
+            LIBRARIES => "Libraries".into(),
+            LINUX => "Linux".into(),
             p if p.starts_with("::") => shell::Pidl::parse(p).ok().and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY)).unwrap_or_else(|| p.into()),
             p if p.len() == 3 && p.ends_with(":\\") => drive_label(p),
             p => p.rsplit('\\').next().unwrap_or(p).to_string(),
@@ -129,9 +136,14 @@ pub enum GroupBy {
     Modified,
     Type,
     Size,
+    Created,
+    /// By calendar month, as the Gallery is.
+    Month,
+    Status,
+    Prop(u8),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Col {
     Name,
     Status,
@@ -140,8 +152,49 @@ pub enum Col {
     Type,
     Size,
     Created,
+    /// One of `columns::PROPS`.
+    Prop(u8),
 }
+const COLS: [Col; 7] = [Col::Name, Col::Status, Col::Folder, Col::Modified, Col::Type, Col::Size, Col::Created];
 impl Col {
+    /// Its place in the list of column widths.
+    pub fn index(self) -> usize {
+        match self {
+            Col::Prop(i) => COLS.len() + i as usize,
+            c => COLS.iter().position(|x| *x == c).unwrap(),
+        }
+    }
+    pub fn default_widths() -> Vec<f32> {
+        [420.0, 70.0, 260.0, 150.0, 170.0, 100.0, 150.0].into_iter().chain(PROPS.iter().map(|p| p.width)).collect()
+    }
+    /// The name used in the settings file.
+    pub fn key(self) -> String {
+        match self {
+            Col::Prop(i) => PROPS[i as usize].key.into(),
+            c => format!("{c:?}"),
+        }
+    }
+    pub fn from_key(k: &str) -> Option<Col> {
+        COLS.into_iter().find(|c| c.key() == k).or_else(|| columns::index(k).map(Col::Prop))
+    }
+    pub fn number(self) -> bool {
+        match self {
+            Col::Prop(i) => PROPS[i as usize].number,
+            c => c == Col::Size,
+        }
+    }
+    pub fn group(self) -> Option<GroupBy> {
+        Some(match self {
+            Col::Name => GroupBy::Name,
+            Col::Status => GroupBy::Status,
+            Col::Modified => GroupBy::Modified,
+            Col::Type => GroupBy::Type,
+            Col::Size => GroupBy::Size,
+            Col::Created => GroupBy::Created,
+            Col::Prop(i) => GroupBy::Prop(i),
+            Col::Folder => return None,
+        })
+    }
     pub fn title(self) -> &'static str {
         match self {
             Col::Name => "Name",
@@ -151,6 +204,7 @@ impl Col {
             Col::Type => "Type",
             Col::Size => "Size",
             Col::Created => "Date created",
+            Col::Prop(i) => PROPS[i as usize].title,
         }
     }
     pub fn sort(self) -> Option<SortBy> {
@@ -161,22 +215,56 @@ impl Col {
             Col::Type => SortBy::Type,
             Col::Size => SortBy::Size,
             Col::Created => SortBy::Created,
+            Col::Prop(i) => SortBy::Prop(i),
             Col::Folder => return None,
         })
     }
     /// Explorer starts dates and sizes with the largest first.
     pub fn starts_desc(self) -> bool {
-        matches!(self, Col::Modified | Col::Size | Col::Created)
+        matches!(self, Col::Modified | Col::Created) || self.number() || matches!(self, Col::Prop(i) if PROPS[i as usize].key.contains("Date"))
     }
 }
 
 /// How a folder is shown; remembered per folder.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Look {
+    /// Chosen columns; None for the usual ones of the place.
+    pub cols: Option<Vec<Col>>,
     pub view: View,
     pub sort: SortBy,
     pub desc: bool,
     pub group: GroupBy,
+}
+
+impl Look {
+    pub fn new(view: View) -> Look {
+        Look { cols: None, view, sort: SortBy::Name, desc: false, group: GroupBy::None }
+    }
+    /// "view:columns,sort,descending,group", for the settings file and for a
+    /// tab on its way to another window.
+    pub fn text(&self) -> String {
+        let cols = self.cols.as_ref().map_or(String::new(), |c| format!(":{}", c.iter().map(|c| c.key()).collect::<Vec<_>>().join("+")));
+        let sort = match self.sort { SortBy::Prop(i) => PROPS[i as usize].key.into(), s => format!("{s:?}") };
+        let group = match self.group { GroupBy::Prop(i) => PROPS[i as usize].key.into(), g => format!("{g:?}") };
+        format!("{:?}{cols},{sort},{},{group}", self.view, self.desc)
+    }
+    /// More may follow after a comma.
+    pub fn parse(v: &str) -> Option<Look> {
+        let p: Vec<&str> = v.splitn(5, ',').collect();
+        let [view, sort, desc, group, ..] = p[..] else { return None };
+        let (view, cols) = view.split_once(':').map_or((view, None), |x| (x.0, Some(x.1)));
+        let mut cols: Option<Vec<Col>> = cols.map(|c| c.split('+').filter_map(Col::from_key).collect());
+        if let Some(c) = &mut cols
+            && c.first() != Some(&Col::Name)
+        {
+            c.retain(|c| *c != Col::Name);
+            c.insert(0, Col::Name);
+        }
+        let view = VIEWS.iter().find(|x| format!("{:?}", x.0) == view)?.0;
+        let sort = [SortBy::Name, SortBy::Modified, SortBy::Type, SortBy::Size, SortBy::Created, SortBy::Status].into_iter().find(|x| format!("{x:?}") == sort).or_else(|| columns::index(sort).map(SortBy::Prop));
+        let group = [GroupBy::Name, GroupBy::Modified, GroupBy::Type, GroupBy::Size, GroupBy::Created, GroupBy::Month, GroupBy::Status].into_iter().find(|x| format!("{x:?}") == group).or_else(|| columns::index(group).map(GroupBy::Prop));
+        Some(Look { cols, view, sort: sort.unwrap_or(SortBy::Name), desc: desc == "true", group: group.unwrap_or(GroupBy::None) })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,6 +281,8 @@ pub struct Tab {
     pub fwd: Vec<Loc>,
     pub list: Arc<Listing>,
     pub virt: Arc<Vec<VirtualItem>>,
+    /// The zip file that the list came from.
+    pub zip: Option<String>,
     pub types: Vec<u32>,
     pub type_names: Vec<String>,
     /// Visible items, as indices into `list`, in display order.
@@ -219,18 +309,41 @@ pub struct Tab {
     pub pending: Option<(Vec<String>, bool)>,
     /// How far to scroll once loaded, for a tab from another window.
     pub restore: Option<f32>,
+    /// Only show items in these groups, picked from a column's heading.
+    pub filter: Option<(GroupBy, HashSet<String>)>,
+    /// Values of extra columns by item name, where Windows' folder gave none.
+    pub props: HashMap<String, Vec<(u8, Val)>>,
+    /// Which names have been asked for.
+    pub asked: HashSet<String>,
 }
 
 impl Tab {
     pub fn new(id: u64, loc: Loc, look: Look) -> Tab {
         Tab {
-            id, title: loc.title(), loc, back: vec![], fwd: vec![], list: Default::default(), virt: Default::default(), types: vec![], type_names: vec![], order: vec![], groups: vec![],
+            id, title: loc.title(), loc, back: vec![], fwd: vec![], list: Default::default(), virt: Default::default(), zip: None, types: vec![], type_names: vec![], order: vec![], groups: vec![],
             sel: vec![], sel_count: 0, focus: 0, anchor: 0, scroll: 0.0, look, query: String::new(), searching: false, loading: true, error: None, note: String::new(), generation: 0,
-            cancel: Default::default(), watch: Default::default(), in_sync: false, folder_states: HashMap::new(), sizes: false, pending: None, restore: None,
+            cancel: Default::default(), watch: Default::default(), in_sync: false, folder_states: HashMap::new(), sizes: false, pending: None, restore: None, filter: None, props: HashMap::new(), asked: HashSet::new(),
         }
     }
 
     pub fn columns(&self) -> Vec<Col> {
+        let p = |k| Col::Prop(columns::at(k));
+        if let Some(c) = &self.look.cols {
+            let mut c = c.clone();
+            if self.searching && !c.contains(&Col::Folder) {
+                c.insert(1, Col::Folder);
+            }
+            return c;
+        }
+        if !self.searching {
+            match self.loc.path.as_str() {
+                RECYCLE => return vec![Col::Name, p("System.Recycle.DeletedFrom"), p("System.Recycle.DateDeleted"), Col::Size, Col::Type, Col::Modified],
+                NETWORK => return vec![Col::Name, p("System.Category"), p("System.Computer.Workgroup"), p("System.NetworkLocation"), p("System.Devices.IpAddress")],
+                THIS_PC => return vec![Col::Name, Col::Type, p("System.Capacity"), p("System.FreeSpace")],
+                HOME => return vec![Col::Name, Col::Modified, Col::Folder],
+                _ => {}
+            }
+        }
         let mut c = vec![Col::Name];
         if self.in_sync && self.loc.fs {
             c.push(Col::Status);
@@ -242,6 +355,41 @@ impl Tab {
         c
     }
 
+    /// The extra properties needed for what is shown, sorted and grouped by.
+    pub fn wanted(&self) -> Vec<u8> {
+        let mut v: Vec<u8> = self.columns().iter().filter_map(|c| if let Col::Prop(i) = c { Some(*i) } else { None }).collect();
+        if let SortBy::Prop(i) = self.look.sort {
+            v.push(i);
+        }
+        if let GroupBy::Prop(i) = self.look.group {
+            v.push(i);
+        }
+        if let Some((GroupBy::Prop(i), _)) = self.filter {
+            v.push(i);
+        }
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+    pub fn prop(&self, i: usize, k: u8) -> Option<&Val> {
+        let from = |v: &'_ Vec<(u8, Val)>| v.iter().position(|x| x.0 == k);
+        if let Some(v) = self.virt.get(i)
+            && let Some(n) = from(&v.props)
+        {
+            return Some(&v.props[n].1);
+        }
+        let v = self.props.get(&self.list.name(i))?;
+        from(v).map(|n| &v[n].1)
+    }
+    /// The folder an item is in, for lists of items from many places.
+    pub fn place(&self, i: usize) -> String {
+        match self.virt.get(i) {
+            Some(v) if v.is_fs => shell::split(&v.parse).map_or(String::new(), |x| x.0),
+            Some(_) => String::new(),
+            None => self.list.name(i).rsplit_once('\\').map_or(String::new(), |x| x.0.to_string()),
+        }
+    }
+
     /// Entry index at a display position.
     pub fn at(&self, pos: usize) -> Option<usize> {
         self.order.get(pos).map(|&i| i as usize)
@@ -249,8 +397,20 @@ impl Tab {
     pub fn path(&self, i: usize) -> String {
         match self.virt.get(i) {
             Some(v) => v.parse.clone(),
+            // A search of the whole computer gives full paths.
+            None if self.loc.path.starts_with("::") => self.list.name(i),
             None => shell::join(&self.loc.path, &self.list.name(i)),
         }
+    }
+    /// The zip shown here, and the folder in it.
+    pub fn zip_here(&self) -> Option<(&str, String)> {
+        let z = self.zip.as_deref()?;
+        let rest = self.loc.path.strip_prefix(z).filter(|r| r.is_empty() || r.starts_with('\\'))?;
+        (!self.searching).then(|| (z, rest.trim_matches('\\').replace('\\', "/")))
+    }
+    /// Whether things can be put here.
+    pub fn writable(&self) -> bool {
+        self.loc.fs && !self.searching || self.zip_here().is_some()
     }
     pub fn is_folder(&self, i: usize) -> bool {
         self.virt.get(i).map_or(self.list.entries[i].is_dir(), |v| v.folder)
@@ -286,6 +446,9 @@ impl Tab {
     }
     pub fn is_sel(&self, pos: usize) -> bool {
         self.at(pos).is_some_and(|i| self.sel[i])
+    }
+    pub fn tiles_first(&self) -> bool {
+        self.loc.path == HOME && self.look.view == View::Details && self.look.group == GroupBy::None && self.groups.first().is_some_and(|g| g.0 == "Quick access")
     }
     /// Click or arrow onto `pos` with Explorer's modifier rules.
     pub fn select(&mut self, pos: usize, ctrl: bool, shift: bool) {
@@ -361,13 +524,35 @@ impl Tab {
             let sys = a & (engine::ATTR_HIDDEN | engine::ATTR_SYSTEM) == engine::ATTR_HIDDEN | engine::ATTR_SYSTEM;
             (hidden || a & engine::ATTR_HIDDEN == 0) && (superhidden || !sys)
         }).collect();
+        if let Some((by, want)) = &self.filter {
+            let now = now_filetime();
+            let keep: Vec<u32> = self.order.iter().copied().filter(|&i| want.contains(&self.bucket(*by, &l, i, now).1)).collect();
+            self.order = keep;
+        }
         // Rank types by display name so "Type" sorts by what the user reads.
         let mut by_name: Vec<u32> = (0..self.type_names.len() as u32).collect();
         by_name.sort_by_key(|&t| self.type_names[t as usize].to_lowercase());
         let mut rank = vec![0u64; by_name.len()];
         by_name.iter().enumerate().for_each(|(r, &t)| rank[t as usize] = r as u64);
-        let types = &self.types;
-        engine::sort(&l, &mut self.order, self.look.sort, self.look.desc, &|i| types.get(i).map_or(0, |&t| rank[t as usize]), self.in_sync);
+        if let SortBy::Prop(k) = self.look.sort {
+            let val = |i: u32| self.prop(i as usize, k).map_or((0, vec![]), |v| {
+                let mut s = vec![];
+                engine::sort_key(&v.text.encode_utf16().collect::<Vec<_>>(), &mut s);
+                (v.num, s)
+            });
+            let mut v: Vec<((u64, Vec<u8>), u32)> = (0..l.len() as u32).map(|i| (val(i), i)).collect();
+            v.sort();
+            let mut by_item = vec![0u64; l.len()];
+            let mut r = 0;
+            for n in 0..v.len() {
+                r += (n > 0 && v[n].0 != v[n - 1].0) as u64;
+                by_item[v[n].1 as usize] = r;
+            }
+            engine::sort(&l, &mut self.order, self.look.sort, self.look.desc, &|i| by_item[i], self.in_sync);
+        } else {
+            let types = &self.types;
+            engine::sort(&l, &mut self.order, self.look.sort, self.look.desc, &|i| types.get(i).map_or(0, |&t| rank[t as usize]), self.in_sync);
+        }
         self.group(&l);
         if self.loc.path == HOME && self.look.group == GroupBy::None {
             // Pinned folders in their pinned order, then recent files.
@@ -381,6 +566,19 @@ impl Tab {
             }
             pins.extend(files);
             self.order = pins;
+        }
+        if self.loc.path == THIS_PC && self.look.group == GroupBy::None && !self.searching {
+            let away = |i: u32| self.virt.get(i as usize).is_some_and(|v| v.parse.starts_with(r"\\") || v.parse.len() == 3 && is_remote(&v.parse));
+            let drive = |i: u32| self.virt.get(i as usize).is_some_and(|v| !v.is_fs || v.parse.len() == 3);
+            let (net, here): (Vec<u32>, Vec<u32>) = self.order.iter().partition(|&&i| away(i));
+            let (drives, folders): (Vec<u32>, Vec<u32>) = here.into_iter().partition(|&i| drive(i));
+            self.order.clear();
+            for (name, v) in [("Folders", folders), ("Devices and drives", drives), ("Network locations", net)] {
+                if !v.is_empty() {
+                    self.groups.push((name.into(), Section { start: self.order.len(), len: v.len() }));
+                    self.order.extend(v);
+                }
+            }
         }
     }
 
@@ -424,38 +622,50 @@ impl Tab {
         }
     }
 
+    /// The group an item belongs to, with a number to put groups in order.
+    pub fn bucket(&self, by: GroupBy, l: &Listing, i: u32, now: i64) -> (u32, String) {
+        let e = &l.entries[i as usize];
+        let own = |(k, s): (u32, &str)| (k, s.to_string());
+        match by {
+            GroupBy::Modified => own(date_bucket(e.modified, now)),
+            GroupBy::Created => own(date_bucket(e.created, now)),
+            GroupBy::Month => month_bucket(e.modified),
+            GroupBy::Size => own(size_bucket(e.size, e.is_dir())),
+            GroupBy::Status => {
+                let s = self.cloud(i as usize);
+                (s as u32, if s == CloudState::None { "Unspecified".into() } else { s.label().into() })
+            }
+            GroupBy::Type => {
+                let t = self.types.get(i as usize).copied().unwrap_or(0);
+                (0, self.type_names.get(t as usize).cloned().unwrap_or_default())
+            }
+            GroupBy::Prop(k) => match self.prop(i as usize, k).filter(|v| !v.text.is_empty()) {
+                Some(v) if v.num > 0 && PROPS[k as usize].key.contains("Date") => own(date_bucket(v.num as i64, now)),
+                Some(v) => (0, v.text.clone()),
+                None => (u32::MAX, "Unspecified".into()),
+            },
+            _ => own(match l.leaf(i as usize).chars().next().unwrap_or(' ').to_uppercase().next().unwrap_or(' ') {
+                '0'..='9' => (0, "0 – 9"),
+                'A'..='H' => (1, "A – H"),
+                'I'..='P' => (2, "I – P"),
+                'Q'..='Z' => (3, "Q – Z"),
+                _ => (4, "Other"),
+            }),
+        }
+    }
+
     fn group(&mut self, l: &Listing) {
         self.groups.clear();
         if self.look.group == GroupBy::None || self.order.is_empty() {
             return;
         }
         let now = now_filetime();
-        let key = |i: u32| -> (u32, String) {
-            let e = &l.entries[i as usize];
-            match self.look.group {
-                GroupBy::Modified => {
-                    let (k, s) = date_bucket(e.modified, now);
-                    (k, s.to_string())
-                }
-                GroupBy::Size => {
-                    let (k, s) = size_bucket(e.size, e.is_dir());
-                    (k, s.to_string())
-                }
-                GroupBy::Type => {
-                    let t = self.types.get(i as usize).copied().unwrap_or(0);
-                    (0, self.type_names.get(t as usize).cloned().unwrap_or_default())
-                }
-                _ => {
-                    let c = l.leaf(i as usize).chars().next().unwrap_or(' ').to_uppercase().next().unwrap_or(' ');
-                    match c {
-                        '0'..='9' => (0, "0 – 9".into()),
-                        'A'..='H' => (1, "A – H".into()),
-                        'I'..='P' => (2, "I – P".into()),
-                        'Q'..='Z' => (3, "Q – Z".into()),
-                        _ => (4, "Other".into()),
-                    }
-                }
-            }
+        let by = self.look.group;
+        // Months run the way the dates do.
+        let turn = by == GroupBy::Month && self.look.desc;
+        let key = |i: u32| {
+            let (k, s) = self.bucket(by, l, i, now);
+            (if turn { u32::MAX - k } else { k }, s)
         };
         let mut ks: Vec<((u32, String), u32)> = self.order.iter().map(|&i| (key(i), i)).collect();
         ks.sort_by(|a, b| a.0.cmp(&b.0)); // stable: keeps the column order inside groups
@@ -495,11 +705,23 @@ fn date_bucket(t: i64, now: i64) -> (u32, &'static str) {
         _ => (8, "A long time ago"),
     }
 }
-fn local_offset() -> i64 {
+pub fn local_offset() -> i64 {
     use windows::Win32::System::Time::*;
     let mut z = TIME_ZONE_INFORMATION::default();
     let k = unsafe { GetTimeZoneInformation(&mut z) };
     -(z.Bias + if k == 2 { z.DaylightBias } else { z.StandardBias }) as i64 * 600_000_000
+}
+fn month_bucket(t: i64) -> (u32, String) {
+    const DAY: i64 = 864_000_000_000;
+    if t <= 0 {
+        return (0, "Unspecified".into());
+    }
+    let (y, m) = crate::query::month_of((t + local_offset()).div_euclid(DAY));
+    const NAMES: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    ((y * 12 + m) as u32, format!("{} {y}", NAMES[m as usize - 1]))
+}
+fn is_remote(root: &str) -> bool {
+    unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(windows_core::PCWSTR(engine::wide(root).as_ptr())) == 4 }
 }
 fn size_bucket(s: u64, dir: bool) -> (u32, &'static str) {
     const K: u64 = 1024;
@@ -523,15 +745,25 @@ pub struct Layout {
     pub across: usize,
     pub sideways: bool,
     pub total: f32,
-    /// (group index, section, y of its first row)
-    pub secs: Vec<(Option<usize>, Section, f32)>,
+    pub secs: Vec<Sec>,
+}
+#[derive(Clone, Debug)]
+pub struct Sec {
+    pub group: Option<usize>,
+    pub s: Section,
+    /// Of its first row.
+    pub y: f32,
+    pub view: View,
+    pub w: f32,
+    pub h: f32,
+    pub across: usize,
 }
 pub const GROUP_H: f32 = 36.0;
 
 pub fn layout(t: &Tab, w: f32, h: f32, compact: bool) -> Layout {
     let v = t.look.view;
     let row = if compact { 24.0 } else { 32.0 };
-    let (cw, ch) = match v {
+    let size = |v| match v {
         View::ExtraLarge => (272.0, 312.0),
         View::Large => (112.0, 148.0),
         View::Medium => (96.0, 98.0),
@@ -541,10 +773,11 @@ pub fn layout(t: &Tab, w: f32, h: f32, compact: bool) -> Layout {
         View::Tiles => (270.0, 66.0),
         View::Content => (w, 58.0),
     };
+    let (cw, ch) = size(v);
     let n = t.order.len();
     if v == View::List {
         let per = ((h / ch) as usize).max(1);
-        return Layout { cell_w: cw, cell_h: ch, across: per, sideways: true, total: n.div_ceil(per) as f32 * cw, secs: vec![(None, Section { start: 0, len: n }, 0.0)] };
+        return Layout { cell_w: cw, cell_h: ch, across: per, sideways: true, total: n.div_ceil(per) as f32 * cw, secs: vec![Sec { group: None, s: Section { start: 0, len: n }, y: 0.0, view: v, w: cw, h: ch, across: per }] };
     }
     let across = ((w / cw) as usize).max(1);
     let mut y = 0.0;
@@ -553,7 +786,11 @@ pub fn layout(t: &Tab, w: f32, h: f32, compact: bool) -> Layout {
         if g.is_some() {
             y += GROUP_H;
         }
-        secs.push((g, s, y));
+        // Home has its folders as tiles above the list of recent files.
+        let view = if g == Some(0) && t.tiles_first() { View::Tiles } else { v };
+        let (cw, ch) = size(view);
+        let across = ((w / cw) as usize).max(1);
+        secs.push(Sec { group: g, s, y, view, w: cw, h: ch, across });
         y += s.len.div_ceil(across) as f32 * ch;
     };
     if t.groups.is_empty() {
@@ -565,28 +802,34 @@ pub fn layout(t: &Tab, w: f32, h: f32, compact: bool) -> Layout {
 }
 
 impl Layout {
+    fn sec_of(&self, pos: usize) -> usize {
+        self.secs.partition_point(|c| c.s.start <= pos).max(1) - 1
+    }
+    pub fn view_at(&self, pos: usize) -> View {
+        self.secs[self.sec_of(pos)].view
+    }
     pub fn cell(&self, pos: usize) -> R {
         if self.sideways {
             return r((pos / self.across) as f32 * self.cell_w, (pos % self.across) as f32 * self.cell_h, self.cell_w, self.cell_h);
         }
-        let k = self.secs.partition_point(|s| s.1.start <= pos).max(1) - 1;
-        let (_, s, y) = &self.secs[k];
-        let p = pos - s.start;
-        r((p % self.across) as f32 * self.cell_w, y + (p / self.across) as f32 * self.cell_h, self.cell_w, self.cell_h)
+        let k = self.sec_of(pos);
+        let c = &self.secs[k];
+        let p = pos - c.s.start;
+        r((p % c.across) as f32 * c.w, c.y + (p / c.across) as f32 * c.h, c.w, c.h)
     }
     /// Positions of cells that may intersect `q`.
     pub fn range(&self, q: R) -> Vec<std::ops::Range<usize>> {
         if self.sideways {
-            let n = self.secs[0].1.len;
+            let n = self.secs[0].s.len;
             let a = (q.x.max(0.0) / self.cell_w) as usize * self.across;
             let b = ((q.right().max(0.0) / self.cell_w) as usize + 1) * self.across;
             return vec![a.min(n)..b.min(n)];
         }
-        self.secs.iter().filter_map(|(_, s, y)| {
-            let rows = s.len.div_ceil(self.across);
-            let a = (((q.y - y) / self.cell_h).floor().max(0.0) as usize).min(rows);
-            let b = (((q.bottom() - y) / self.cell_h).ceil().max(0.0) as usize).min(rows);
-            (a < b).then(|| s.start + a * self.across..s.start + (b * self.across).min(s.len))
+        self.secs.iter().filter_map(|Sec { s, y, h, across, .. }| {
+            let rows = s.len.div_ceil(*across);
+            let a = (((q.y - y) / h).floor().max(0.0) as usize).min(rows);
+            let b = (((q.bottom() - y) / h).ceil().max(0.0) as usize).min(rows);
+            (a < b).then(|| s.start + a * across..s.start + (b * across).min(s.len))
         }).collect()
     }
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
@@ -594,7 +837,7 @@ impl Layout {
     }
     /// Arrow-key movement.
     pub fn step(&self, pos: usize, dx: i32, dy: i32) -> usize {
-        let n: usize = self.secs.iter().map(|s| s.1.len).sum();
+        let n: usize = self.secs.iter().map(|c| c.s.len).sum();
         if n == 0 {
             return 0;
         }
@@ -602,26 +845,26 @@ impl Layout {
         if self.sideways {
             return if dx != 0 { lin(dx as i64 * self.across as i64) } else { lin(dy as i64) };
         }
+        let k = self.sec_of(pos);
+        let (s, across) = (self.secs[k].s, self.secs[k].across);
         if dx != 0 {
-            return if self.across == 1 { pos } else { lin(dx as i64) };
+            return if across == 1 { pos } else { lin(dx as i64) };
         }
-        let k = self.secs.partition_point(|s| s.1.start <= pos).max(1) - 1;
-        let s = self.secs[k].1;
-        let (col, row) = ((pos - s.start) % self.across, (pos - s.start) / self.across);
-        let last = (s.len - 1) / self.across;
+        let (col, row) = ((pos - s.start) % across, (pos - s.start) / across);
+        let last = (s.len - 1) / across;
         if dy > 0 {
             if row < last {
-                (s.start + (row + 1) * self.across + col).min(s.start + s.len - 1)
-            } else if let Some(nx) = self.secs.get(k + 1) {
-                nx.1.start + col.min(nx.1.len - 1)
+                (s.start + (row + 1) * across + col).min(s.start + s.len - 1)
+            } else if let Some(n) = self.secs.get(k + 1) {
+                n.s.start + col.min(n.across - 1).min(n.s.len - 1)
             } else {
                 pos
             }
         } else if row > 0 {
-            s.start + (row - 1) * self.across + col
+            s.start + (row - 1) * across + col
         } else if k > 0 {
-            let p = self.secs[k - 1].1;
-            p.start + ((p.len - 1) / self.across * self.across + col).min(p.len - 1)
+            let p = &self.secs[k - 1];
+            p.s.start + ((p.s.len - 1) / p.across * p.across + col.min(p.across - 1)).min(p.s.len - 1)
         } else {
             pos
         }
@@ -634,7 +877,7 @@ mod tests {
     use crate::engine::{ATTR_DIR, Entry};
 
     fn tab(names: &[&str], view: View) -> Tab {
-        let look = Look { view, sort: SortBy::Name, desc: false, group: GroupBy::None };
+        let look = Look::new(view);
         let mut t = Tab::new(1, Loc { path: "C:\\x".into(), fs: true }, look);
         t.adopt(listing(names), vec![], false, false);
         t
@@ -684,12 +927,15 @@ mod tests {
 
     #[test]
     fn layout_round_trips_in_every_view() {
-        let names: Vec<String> = (0..57).map(|i| format!("{}{i}", ["a", "k", "x"][i % 3])).collect();
+        let names: Vec<String> = (0..57).map(|i| format!("{}{i}", ["a", "d", "x"][i % 3])).collect();
         let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
         for (v, _) in VIEWS {
-            for g in [GroupBy::None, GroupBy::Name] {
+            for (g, home) in [(GroupBy::None, false), (GroupBy::Name, false), (GroupBy::None, true)] {
                 let mut t = tab(&refs, v);
                 t.look.group = g;
+                if home {
+                    t.loc.path = HOME.into();
+                }
                 t.arrange(false, false);
                 assert_eq!(t.order.len(), 57);
                 let l = layout(&t, 900.0, 500.0, false);

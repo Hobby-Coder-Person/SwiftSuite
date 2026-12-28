@@ -6,6 +6,7 @@
 //!   so a failed or cancelled copy leaves the old file as it was.
 //! - A moved file is deleted only after its copy is complete.
 //! - Links are copied, moved and deleted as links; their targets are not touched.
+use crate::archive;
 use crate::engine::{self, extended};
 use crate::jobs::{self, Look};
 use crate::shell::{self, Op, OpDone, Pidl, Undo, join, split};
@@ -159,6 +160,9 @@ pub struct Outcome {
     pub error: Option<Error>,
     /// Source folders that should go once the administrator part is done.
     pub leftover: Vec<String>,
+    /// Our own folder that things from a zip or a phone wait in. For undoing,
+    /// what is moved out of it was copied.
+    pub stage: Option<String>,
 }
 
 // ---------------------------------------------------------------- small helpers
@@ -199,6 +203,75 @@ pub fn meta(p: &str) -> Result<Meta> {
     let m = std::fs::symlink_metadata(long(p)).map_err(win)?;
     Ok(Meta { attrs: m.file_attributes(), size: if m.file_attributes() & DIR != 0 { 0 } else { m.file_size() }, time: m.last_write_time() as i64, made: m.creation_time() as i64, link: m.is_symlink() })
 }
+/// A new empty folder of ours for opening copies from. Those of earlier days
+/// are cleared out.
+pub fn temp_dir(kind: &str) -> Result<String> {
+    let base = join(&join(std::env::temp_dir().to_string_lossy().trim_end_matches('\\'), "SwiftExplorer"), kind);
+    let old = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+    for e in std::fs::read_dir(long(&base)).into_iter().flatten().flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) && e.file_name().to_string_lossy().starts_with("open-") {
+            clear(&e.path());
+        }
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let d = join(&base, &format!("open-{}-{now}", std::process::id()));
+    std::fs::create_dir_all(long(&d)).map_err(win)?;
+    Ok(d)
+}
+/// Our own copies are read-only, which has to go first.
+fn clear(d: &std::path::Path) {
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_dir() {
+            clear(&e.path());
+        } else if !t.is_symlink() {
+            let _ = set_attrs(&e.path().to_string_lossy(), 0);
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(d);
+}
+/// Put an earlier version of a file back, or beside the present one. The
+/// present one goes to the Recycle Bin, once the copy is complete.
+pub fn restore(look: Option<Look>, from: String, to: String, beside: bool) -> OpDone {
+    let work = move |ui: &dyn Ui, live: &Live| {
+        let out = Mutex::new(Outcome::default());
+        let dir = meta(&from).is_ok_and(|m| m.dir());
+        let (d, name) = split(&to).unwrap_or_default();
+        let (stem, ext) = name.rfind('.').filter(|&p| p > 0 && !dir).map_or((&name[..], ""), |p| name.split_at(p));
+        let copy = shell::free_name(&d, &format!("{stem} (earlier version)"), ext);
+        *live.head.lock().unwrap() = format!("Restoring {}", count_of(std::slice::from_ref(&to)));
+        run(Act::Copy, vec![Task { src: from, dst: copy.clone(), names: Names::Ask, pick: None }], ui, live, &out);
+        if out.lock().unwrap().error.is_none() && !live.stopped() && !beside && meta(&copy).is_ok() {
+            if meta(&to).is_ok() {
+                let r = shell::recycle(std::slice::from_ref(&to), &live.cancel, &|_| {});
+                out.lock().unwrap().undo.extend(r.undo);
+            }
+            // Still there if it could not be recycled; then the copy stays beside it.
+            if meta(&to).is_err() {
+                let r = rename(&copy, &to, MOVE_FILE_FLAGS(0));
+                let mut o = out.lock().unwrap();
+                match r {
+                    Ok(()) => {
+                        // Undone from the last step back: this one goes, then the other returns.
+                        o.undo.retain(|u| !matches!(u, Undo::Remove { at } if *at == copy));
+                        o.undo.push(Undo::Remove { at: to.clone() });
+                        o.created = vec![to.clone()];
+                    }
+                    Err(e) => o.error = Some(e),
+                }
+            } else {
+                out.lock().unwrap().error = Some(Error::new(E_FAIL, "The present file could not be moved to the Recycle Bin, so the earlier version was saved beside it."));
+            }
+        }
+        let o = out.into_inner().unwrap();
+        OpDone { undo: o.undo, created: o.created, error: o.error.or(live.stopped().then(|| err(1223))) }
+    };
+    match look {
+        Some(l) => jobs::run(l, move |ui, live| work(ui, live)),
+        None => work(&Quiet, &Live::default()),
+    }
+}
 /// The one true path of something, whatever drive letter or link leads to it.
 fn real(p: &str) -> Option<String> {
     std::fs::canonicalize(long(p)).ok().map(|p| p.to_string_lossy().trim_end_matches('\\').to_lowercase())
@@ -227,7 +300,7 @@ pub fn is_root(p: &str) -> bool {
         None => p.len() < 4,
     }
 }
-fn set_attrs(p: &str, a: u32) -> Result<()> {
+pub fn set_attrs(p: &str, a: u32) -> Result<()> {
     unsafe { SetFileAttributesW(PCWSTR(extended(p).as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(if a == 0 { 0x80 } else { a })) }
 }
 /// Test builds can only move or delete what the tests made themselves.
@@ -364,7 +437,7 @@ fn drive_kind(p: &str) -> Option<bool> {
         r.ok().map(|_| d.IncursSeekPenalty != 0)
     }
 }
-fn free_space(dir: &str) -> Option<u64> {
+pub fn free_space(dir: &str) -> Option<u64> {
     let mut f = 0;
     unsafe { GetDiskFreeSpaceExW(PCWSTR(extended(dir).as_ptr()), Some(&mut f), None, None).ok().map(|_| f) }
 }
@@ -681,7 +754,8 @@ impl Job<'_> {
         if !n.record {
             return;
         }
-        if self.act == Act::Move && bin_note(&n.src).is_none() {
+        let staged = o.stage.as_ref().is_some_and(|s| n.src.starts_with(s.as_str()));
+        if self.act == Act::Move && !staged && bin_note(&n.src).is_none() {
             if let Some((dir, name)) = split(&n.src) {
                 o.undo.push(Undo::MoveBack { at: dst.into(), dir, name });
             }
@@ -1044,6 +1118,7 @@ impl Ui for Quiet {
 /// Do a whole operation. With `look` it can show progress and ask questions.
 pub fn perform(look: Option<Look>, op: Op) -> OpDone {
     BUSY.fetch_add(1, Relaxed);
+    let op = for_windows(op);
     let r = match (paths_of(&op), look) {
         (None, l) => shell::perform(l.map(|l| HWND(l.owner as _)), op),
         (Some(job), None) => carry_out(job, &Quiet, &Live::default()),
@@ -1060,7 +1135,41 @@ pub fn perform(look: Option<Look>, op: Op) -> OpDone {
     r
 }
 
+/// Zips with a password, or packed in a rare way, are left to Windows, which
+/// can ask for the password.
+fn for_windows(op: Op) -> Op {
+    let can = |v: &[String]| {
+        let mut zips: std::collections::HashMap<String, Vec<String>> = Default::default();
+        v.iter().filter_map(|p| archive::inside(p)).for_each(|(z, m)| zips.entry(z).or_default().push(m));
+        zips.iter().all(|(z, m)| archive::can(z, m))
+    };
+    let pidls = |v: &[String]| v.iter().filter_map(|p| Pidl::parse(p).ok()).collect();
+    match op {
+        // A zip that is itself being copied is only a file.
+        Op::Take { items, to, cut } => {
+            let far: Vec<String> = items.iter().filter(|p| meta(p).is_err()).cloned().collect();
+            if can(&far) {
+                return Op::Take { items, to, cut };
+            }
+            let items = pidls(&items);
+            if cut { Op::Move { items, to } } else { Op::Copy { items, to } }
+        }
+        Op::Unzip { zip, to } => {
+            let to = split(&to).map_or(to.clone(), |(d, n)| shell::free_name(&d, &n, ""));
+            if can(std::slice::from_ref(&zip)) || std::fs::create_dir(long(&to)).is_err() {
+                return Op::Unzip { zip, to };
+            }
+            let top: Vec<String> = archive::list(&zip, "").ok().flatten().map_or(vec![], |(_, v)| v.into_iter().map(|v| v.parse).collect());
+            Op::Copy { items: pidls(&top), to }
+        }
+        op => op,
+    }
+}
+
 enum Do {
+    Take { items: Vec<String>, to: String, cut: bool },
+    Unzip { zip: String, to: String },
+    Zip { zip: String, edit: archive::Edit, ask: Vec<String>, made: Vec<String> },
     Put { act: Act, items: Vec<String>, to: String },
     Delete { items: Vec<String>, permanent: bool },
     Rename(Vec<(String, String)>),
@@ -1090,6 +1199,9 @@ fn paths_of(op: &Op) -> Option<Do> {
         }
         Op::New { dir, name, file } => Do::New { dir: dir.clone(), name: name.clone(), file: *file },
         Op::Undo(u) => Do::Undo(u.clone()),
+        Op::Take { items, to, cut } => Do::Take { items: items.clone(), to: to.clone(), cut: *cut },
+        Op::Unzip { zip, to } => Do::Unzip { zip: zip.clone(), to: to.clone() },
+        Op::Zip { zip, edit, ask, made } => Do::Zip { zip: zip.clone(), edit: edit.clone(), ask: ask.clone(), made: made.clone() },
         _ => return None,
     })
 }
@@ -1136,6 +1248,38 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
                 tasks.push(ask(src, join(&to, &name), if beside { Names::Copy } else { Names::Ask }));
             }
             run(act, tasks, ui, live, &out);
+        }
+        Do::Take { items, to, cut } => take(items, &to, cut, ui, live, &out),
+        Do::Unzip { zip, to } => {
+            *live.head.lock().unwrap() = format!("Extracting {}", count_of(std::slice::from_ref(&zip)));
+            let r = std::fs::create_dir(long(&to)).map_err(win).and_then(|_| {
+                let r = archive::extract(&zip, &[String::new()], &to, lanes(&[&zip, &to]), live);
+                if r.is_err() {
+                    clear(&long(&to)); // made just now, by us
+                }
+                r
+            });
+            let mut o = out.lock().unwrap();
+            match r {
+                Ok(()) => {
+                    o.undo.push(Undo::Remove { at: to.clone() });
+                    o.created.push(to);
+                }
+                Err(e) => o.error = Some(e),
+            }
+        }
+        Do::Zip { zip, edit, ask, made } => {
+            *live.head.lock().unwrap() = format!("Changing {}", count_of(std::slice::from_ref(&zip)));
+            if !ask.is_empty() && !ui.confirm(&Confirm::Destroy(&ask, Why::Asked)) {
+                live.cancel.store(true, Relaxed);
+            } else {
+                let r = archive::edit(&zip, &edit, live);
+                let mut o = out.lock().unwrap();
+                match r {
+                    Ok(()) => o.created = made,
+                    Err(e) => o.error = Some(e),
+                }
+            }
         }
         Do::Delete { items, permanent } => delete(items, permanent, ui, live, &out),
         Do::Rename(v) => {
@@ -1193,18 +1337,174 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
     if !o.admin.is_empty() && !live.stopped() {
         *live.name.lock().unwrap() = "Waiting for the administrator part".into();
         let made: Vec<String> = o.admin.iter().filter(|(a, t)| matches!(a, Act::Copy | Act::Move) && meta(&t.dst).is_err()).map(|(_, t)| t.dst.clone()).collect();
-        if !ask_admin(&o.admin) {
+        let (all, undo) = ask_admin(&o.admin);
+        if !all {
             o.error.get_or_insert(err(5));
         }
+        o.undo.extend(undo);
         o.created.extend(made.into_iter().filter(|p| meta(p).is_ok()));
         for f in o.leftover.iter().rev() {
             let _ = std::fs::remove_dir(long(f)); // only when empty
         }
     }
+    if let Some(s) = &o.stage {
+        clear(&long(s));
+    }
     if live.stopped() {
         o.error.get_or_insert(err(1223));
     }
     OpDone { undo: o.undo, created: o.created, error: o.error }
+}
+
+/// Copy between zips, phones and folders.
+fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: &Mutex<Outcome>) {
+    *live.head.lock().unwrap() = format!("{} {} to {}", if cut { "Moving" } else { "Copying" }, count_of(&items), short(to));
+    let give_up = |path: &str, error: Error| {
+        if !live.stopped() {
+            // There is nothing to choose, only to know.
+            ui.trouble(&Trouble { what: What::Read, path: path.into(), error: error.clone(), who: vec![], admin: false });
+        }
+        out.lock().unwrap().error.get_or_insert(error);
+    };
+    let dest = archive::inside(to);
+    let (near, far): (Vec<String>, Vec<String>) = items.into_iter().partition(|p| meta(p).is_ok());
+    let mut zips: Vec<(String, Vec<String>)> = vec![];
+    let mut tops = vec![];
+    if !far.is_empty() {
+        // Beside where things go, so that they only need a new name at the end.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let beside = join(to, &format!("~swiftexplorer-{}-{now}", std::process::id()));
+        let stage = if dest.is_none() && std::fs::create_dir(long(&beside)).is_ok() {
+            let _ = set_attrs(&beside, 2);
+            beside
+        } else {
+            match temp_dir("Extract") {
+                Ok(d) => d,
+                Err(e) => return give_up(to, e),
+            }
+        };
+        out.lock().unwrap().stage = Some(stage.clone());
+        for p in &far {
+            let r = match archive::inside(p) {
+                Some((z, m)) => {
+                    match zips.iter_mut().find(|x| x.0 == z) {
+                        Some(x) => x.1.push(m),
+                        None => zips.push((z, vec![m])),
+                    }
+                    Ok(())
+                }
+                None => archive::fetch(p, &stage, live),
+            };
+            if let Err(e) = r {
+                return give_up(p, e);
+            }
+        }
+        for (z, m) in &zips {
+            if let Err(e) = archive::extract(z, m, &stage, lanes(&[z, &stage]), live) {
+                return give_up(z, e);
+            }
+        }
+        tops = std::fs::read_dir(long(&stage)).into_iter().flatten().flatten().map(|e| join(&stage, &e.file_name().to_string_lossy())).collect();
+    }
+    let done = match &dest {
+        None => {
+            let tasks = |v: &[String]| v.iter().filter_map(|p| Some(Task { src: p.clone(), dst: join(to, &split(p)?.1), names: Names::Ask, pick: None })).collect::<Vec<_>>();
+            run(Act::Move, tasks(&tops), ui, live, out);
+            run(if cut { Act::Move } else { Act::Copy }, tasks(&near), ui, live, out);
+            true
+        }
+        Some((zip, at)) => match put_in(zip, at, near.iter().chain(&tops), ui, live) {
+            Ok(Some(made)) => {
+                out.lock().unwrap().created.extend(made.iter().map(|n| join(to, n)));
+                true
+            }
+            Ok(None) => {
+                live.cancel.store(true, Relaxed);
+                false
+            }
+            Err(e) => {
+                give_up(to, e);
+                false
+            }
+        },
+    };
+    let clean = {
+        let o = out.lock().unwrap();
+        done && cut && o.error.is_none() && o.skipped == 0 && o.admin.is_empty() && !live.stopped()
+    };
+    if !clean {
+        return;
+    }
+    // Moved: everything has arrived, so the old ones can go.
+    for (z, m) in zips {
+        if let Err(e) = archive::edit(&z, &archive::Edit { drop: m, ..Default::default() }, live) {
+            give_up(&z, e);
+        }
+    }
+    if dest.is_some() && !near.is_empty() {
+        shell::recycle(&near, &live.cancel, &|_| {});
+    }
+}
+/// Add files and folders to a zip. The top names used, or None when cancelled.
+fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &dyn Ui, live: &Live) -> Result<Option<Vec<String>>> {
+    let have = archive::names(zip)?;
+    let base = if at.is_empty() { String::new() } else { format!("{at}/") };
+    let mut edit = archive::Edit::default();
+    let (mut made, mut clash, mut ask) = (vec![], vec![], vec![]);
+    for p in from {
+        if real(p).is_some_and(|a| real(zip).is_some_and(|z| z == a || z.starts_with(&format!("{a}\\")))) {
+            return Err(Error::new(E_FAIL, "A zip file can't be put into itself."));
+        }
+        let Some((_, name)) = split(p) else { continue };
+        let mut all = vec![];
+        archive::walk(p, &format!("{base}{name}"), &mut all)?;
+        made.push(name);
+        let hit = all.iter().any(|(_, n, dir)| have.get(&n.to_lowercase()).is_some_and(|h| !(*dir && h.0)));
+        if !hit {
+            edit.add.push((p.clone(), all[0].1.clone()));
+            continue;
+        }
+        // Some names are taken, so each file is decided on its own.
+        for (src, n, dir) in all {
+            match have.get(&n.to_lowercase()) {
+                Some(h) if dir && h.0 => {}
+                Some(h) => {
+                    let m = meta(&src)?;
+                    clash.push(Clash {
+                        src: Side { path: src.clone(), size: m.size, time: m.time, dir },
+                        dst: Side { path: join(zip, &n.replace('/', "\\")), size: h.1, time: h.2, dir: h.0 },
+                        can_replace: !dir && !h.0,
+                    });
+                    ask.push((src, n, dir));
+                }
+                None if dir => {}
+                None => edit.add.push((src, n)),
+            }
+        }
+    }
+    if !clash.is_empty() {
+        let Some(picks) = ui.clashes(&clash) else { return Ok(None) };
+        for ((src, n, dir), pick) in ask.into_iter().zip(picks) {
+            match pick {
+                Pick::Skip => {}
+                Pick::Replace if !dir && !have[&n.to_lowercase()].0 => {
+                    edit.drop.push(n.clone());
+                    edit.add.push((src, n));
+                }
+                _ => {
+                    let (d, leaf) = n.rsplit_once('/').map_or(("", &n[..]), |x| x);
+                    let (stem, ext) = leaf.rfind('.').filter(|&p| p > 0 && !dir).map_or((leaf, ""), |p| leaf.split_at(p));
+                    let to = (2..).map(|i| format!("{d}{}{stem} ({i}){ext}", if d.is_empty() { "" } else { "/" })).find(|t| !have.contains_key(&t.to_lowercase())).unwrap();
+                    edit.add.push((src, to));
+                }
+            }
+        }
+    }
+    if edit.add.is_empty() {
+        return Ok(Some(made));
+    }
+    archive::edit(zip, &edit, live)?;
+    Ok(Some(made))
 }
 
 fn new_item(want: &str, file: bool, ui: &dyn Ui, out: &Mutex<Outcome>) {
@@ -1345,12 +1645,12 @@ fn helper_args(v: &[(Act, Task)]) -> Vec<String> {
     a
 }
 /// Run those steps in a copy of this program with administrator rights.
-/// Windows asks the user first. True when all of it worked.
-fn ask_admin(v: &[(Act, Task)]) -> bool {
+/// Windows asks the user first. Whether all of it worked, and how to undo it.
+fn ask_admin(v: &[(Act, Task)]) -> (bool, Vec<Undo>) {
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::Shell::*;
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let mut ok = true;
+    let Ok(exe) = std::env::current_exe() else { return (false, vec![]) };
+    let (mut ok, mut undo) = (true, vec![]);
     let mut left = v;
     while !left.is_empty() {
         // A command line holds 32,767 characters.
@@ -1361,23 +1661,100 @@ fn ask_admin(v: &[(Act, Task)]) -> bool {
         }).count().max(1);
         let args = helper_args(&left[..n]).iter().map(|a| format!(" \"{a}\"")).collect::<String>();
         left = &left[n..];
-        let (exe, args) = (engine::wide(&exe.to_string_lossy()), engine::wide(&format!("--files{args}")));
+        let ear = Ear::new();
+        let (exe, args) = (engine::wide(&exe.to_string_lossy()), engine::wide(&format!("--files{}{args}", ear.as_ref().map_or(String::new(), |e| format!(" --say {}", e.name)))));
         let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: windows_core::w!("runas"), lpFile: PCWSTR(exe.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: 1, ..Default::default() };
         unsafe {
             if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
-                return false; // refused
+                return (false, undo); // refused
             }
             let mut c = 1;
             WaitForSingleObject(i.hProcess, INFINITE);
             let _ = GetExitCodeProcess(i.hProcess, &mut c);
+            undo.extend(ear.map_or(vec![], |e| e.hear(GetProcessId(i.hProcess))));
             let _ = CloseHandle(i.hProcess);
             ok &= c == 0;
         }
     }
-    ok
+    (ok, undo)
+}
+
+/// Where the administrator copy reports how to undo what it did. A pipe rather
+/// than a file: a program with those rights must not write to a place that
+/// others can choose.
+struct Ear {
+    name: String,
+    heard: std::thread::JoinHandle<(u32, Vec<u8>)>,
+}
+const EAR: &str = r"\\.\pipe\swiftexplorer-undo-";
+impl Ear {
+    fn new() -> Option<Ear> {
+        use std::io::Read;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows::Win32::System::Pipes::*;
+        static N: AtomicU64 = AtomicU64::new(0);
+        let seed = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), N.fetch_add(1, Relaxed));
+        let name = format!("{EAR}{}-{seed:016x}", std::process::id());
+        let h = unsafe { CreateNamedPipeW(PCWSTR(engine::wide(&name).as_ptr()), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 0, 1 << 16, 0, None) };
+        if h.is_invalid() {
+            return None;
+        }
+        let f = unsafe { std::fs::File::from_raw_handle(h.0) };
+        let heard = std::thread::spawn(move || {
+            let h = HANDLE(f.as_raw_handle());
+            let (mut who, mut b) = (0, vec![]);
+            unsafe {
+                let _ = ConnectNamedPipe(h, None); // "already connected" is fine
+                let _ = GetNamedPipeClientProcessId(h, &mut who);
+            }
+            let _ = f.take(64 << 20).read_to_end(&mut b);
+            (who, b)
+        });
+        Some(Ear { name, heard })
+    }
+    /// What was said, if it was that process which said it. Call this once the
+    /// process has ended.
+    fn hear(self, who: u32) -> Vec<Undo> {
+        // Frees the listener if nobody came.
+        let _ = std::fs::File::options().write(true).open(&self.name);
+        self.heard.join().ok().filter(|h| h.0 == who).map_or(vec![], |h| unpack(&h.1))
+    }
+}
+fn say(name: &str, undo: &[Undo]) {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    if !name.starts_with(EAR) {
+        return;
+    }
+    // Whoever listens may learn who we are, but not act with our rights.
+    const IDENTIFY: u32 = 1 << 16;
+    if let Ok(mut f) = std::fs::File::options().write(true).security_qos_flags(IDENTIFY).open(name) {
+        let _ = f.write_all(&pack(undo));
+    }
+}
+/// One step a line, its parts divided by zeros. Paths hold neither.
+fn pack(v: &[Undo]) -> Vec<u8> {
+    v.iter().map(|u| match u {
+        Undo::MoveBack { at, dir, name } => format!("m\0{at}\0{dir}\0{name}\n"),
+        Undo::Remove { at } => format!("r\0{at}\n"),
+    }).collect::<String>().into_bytes()
+}
+fn unpack(b: &[u8]) -> Vec<Undo> {
+    let whole = |p: &str| p.starts_with(r"\\") || p.as_bytes().get(1..3) == Some(b":\\");
+    let line = |l: &str| match l.split('\0').collect::<Vec<_>>()[..] {
+        ["m", at, dir, name] if whole(at) && whole(dir) && !name.is_empty() && !name.contains(['\\', '/']) => Some(Undo::MoveBack { at: at.into(), dir: dir.into(), name: name.into() }),
+        ["r", at] if whole(at) => Some(Undo::Remove { at: at.into() }),
+        _ => None,
+    };
+    // Half a report could undo half a step, so it is all or nothing.
+    String::from_utf8(b.to_vec()).ok().filter(|s| s.is_empty() || s.ends_with('\n')).and_then(|s| s.lines().map(line).collect()).unwrap_or_default()
 }
 /// `--files`: what `ask_admin` started. True when all of it worked.
 pub fn run_alone(args: &[String]) -> bool {
+    let (to, args) = match args {
+        [a, to, rest @ ..] if a == "--say" => (Some(to), rest),
+        a => (None, a),
+    };
     let mut groups: Vec<(Act, Vec<Task>)> = vec![];
     let mut i = args.iter();
     while let Some(a) = i.next() {
@@ -1410,8 +1787,11 @@ pub fn run_alone(args: &[String]) -> bool {
         }
         let o = out.into_inner().unwrap();
         let bad = o.error.or(live.stopped().then(|| err(1223)));
-        OpDone { undo: vec![], created: vec![], error: bad }
+        OpDone { undo: o.undo, created: vec![], error: bad }
     });
+    if let Some(to) = to {
+        say(to, &d.undo);
+    }
     d.error.is_none()
 }
 

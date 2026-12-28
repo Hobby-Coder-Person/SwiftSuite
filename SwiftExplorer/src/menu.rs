@@ -148,6 +148,10 @@ pub fn cancel() {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if let Some(r) = crate::access::message(h, m, w, l) {
+        DIRTY.set(true);
+        return r;
+    }
     unsafe {
         match m {
             WM_PAINT => {
@@ -382,6 +386,16 @@ impl Open<'_> {
             l.g.text(name, r(0.0, PAD + 32.0 - l.scroll, w as f32 / self.s, 14.0), F::SmallCenter, t.sub);
         }
         l.g.end();
+        if crate::access::on() {
+            use crate::access::{Item, Role, publish};
+            let v = self.places(l).into_iter().filter_map(|(i, q)| {
+                let (name, on) = if i >= TOOL { (self.m.tools[i - TOOL].1, self.m.tools[i - TOOL].3) } else { (&rows[i].label[..], rows[i].enabled) };
+                let q = if i >= TOOL { q } else { r(q.x, q.y, q.w, q.h) };
+                let sub = i < TOOL && matches!(rows[i].kind, Kind::Sub(_));
+                (!name.is_empty()).then(|| Item { on, focus: l.hot == Some(i), help: if i < TOOL { rows[i].keys.clone() } else { String::new() }, selected: (i < TOOL && rows[i].checked).then_some(true), ..Item::new(&format!("m{i}"), 0, Role::MenuItem, &if sub { format!("{name}, sub-menu") } else { name.into() }, q) })
+            }).collect();
+            publish(l.hwnd, "Menu", self.s, v);
+        }
     }
 
     fn take_replies(&mut self) {

@@ -97,6 +97,8 @@ pub struct Gfx {
     pub scale: f32,
     /// Bumped when device resources are lost; bitmaps from older epochs are dead.
     pub epoch: u32,
+    /// Text drawn this frame, when something is there to read it out.
+    pub said: std::cell::RefCell<Vec<(R, String)>>,
 }
 
 impl Gfx {
@@ -123,13 +125,13 @@ impl Gfx {
                 mk(ic, 10.0, n, c, m, false)?, mk(ui, 17.0, b, l, top, true)?, mk(ui, 11.0, n, c, m, false)?,
                 mk(w!("Cascadia Mono"), 11.5, n, l, m, false)?, mk(ui, 12.0, n, l, top, true)?,
             ];
-            Ok(Gfx { factory, dw, fonts, rt: None, scale: 1.0, epoch: 0 })
+            Ok(Gfx { factory, dw, fonts, rt: None, scale: 1.0, epoch: 0, said: Default::default() })
         }
     }
 
     /// Another window's drawing surface, sharing fonts.
     pub fn sibling(&self) -> Gfx {
-        Gfx { factory: self.factory.clone(), dw: self.dw.clone(), fonts: self.fonts.clone(), rt: None, scale: self.scale, epoch: 0 }
+        Gfx { factory: self.factory.clone(), dw: self.dw.clone(), fonts: self.fonts.clone(), rt: None, scale: self.scale, epoch: 0, said: Default::default() }
     }
 
     pub fn begin(&mut self, hwnd: HWND, w: u32, h: u32, back: Color) -> Result<()> {
@@ -150,6 +152,7 @@ impl Gfx {
             }
             rt.SetDpi(96.0 * self.scale, 96.0 * self.scale);
             rt.BeginDraw();
+            self.said.borrow_mut().clear();
             rt.Clear(Some(&col(back)));
             Ok(())
         }
@@ -184,6 +187,9 @@ impl Gfx {
     pub fn text(&self, s: &str, q: R, f: F, c: Color) {
         if s.is_empty() || q.w <= 0.0 {
             return;
+        }
+        if crate::access::on() && !s.chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
+            self.said.borrow_mut().push((q, s.to_string()));
         }
         if let Some((rt, b)) = self.on(c) {
             let u: Vec<u16> = s.encode_utf16().collect();

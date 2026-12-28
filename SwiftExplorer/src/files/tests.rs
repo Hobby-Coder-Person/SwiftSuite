@@ -465,3 +465,131 @@ fn random_trees_lose_nothing() {
         wipe(&b);
     }
 }
+
+fn zip_of(path: &str, files: &[(&str, &str)]) {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (n, s) in files {
+        w.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+        w.write_all(s.as_bytes()).unwrap();
+    }
+    w.finish().unwrap();
+}
+fn take_it(items: &[String], to: &str, cut: bool, ui: &dyn Ui) -> OpDone {
+    carry_out(Do::Take { items: items.to_vec(), to: to.into(), cut }, ui, &Live::default())
+}
+fn members(z: &str) -> Vec<String> {
+    let mut v: Vec<String> = archive::names(z).unwrap().into_iter().filter(|x| !x.1.0).map(|x| x.0).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn out_of_a_zip_and_back() {
+    let d = dir("zipout", false);
+    let z = format!("{d}\\z.zip");
+    zip_of(&z, &[("a.txt", "new"), ("s/b.txt", "b"), ("s/c.txt", "c")]);
+    let to = format!("{d}\\to");
+    put(&format!("{to}\\a.txt"), "old");
+    // A name that is taken is asked about. As with any copy, undo takes away
+    // what is new and leaves what was replaced.
+    let ui = script(Some(Pick::Replace), Answer::Cancel);
+    let r = take_it(&[format!("{z}\\a.txt"), format!("{z}\\s")], &to, false, &ui);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(*ui.asked.lock().unwrap(), ["clash 1"]);
+    assert_eq!(get(&format!("{to}\\a.txt")).unwrap(), "new");
+    assert_eq!(tree(&to).len(), 4, "nothing else is left there: {:?}", tree(&to));
+    assert!(r.undo.iter().all(|u| !format!("{u:?}").contains("~swiftexplorer")), "{:?}", r.undo);
+    assert_eq!(members(&z), ["a.txt", "s/b.txt", "s/c.txt"]);
+    let u = carry_out(Do::Undo(r.undo), &Quiet, &Live::default());
+    assert!(u.error.is_none(), "{:?}", u.error);
+    assert_eq!(tree(&to), BTreeMap::from([("\\a.txt".to_string(), Some("new".to_string()))]));
+    // Moving takes it out of the zip, but only what arrived.
+    let r = take_it(&[format!("{z}\\a.txt")], &to, true, &script(Some(Pick::Skip), Answer::Cancel));
+    assert!(r.error.is_none() && members(&z).len() == 3);
+    let r = take_it(&[format!("{z}\\s")], &to, true, &Quiet);
+    assert!(r.error.is_none());
+    assert_eq!(members(&z), ["a.txt"]);
+    assert_eq!(get(&format!("{to}\\s\\c.txt")).unwrap(), "c");
+    wipe(&d);
+}
+
+#[test]
+fn into_a_zip() {
+    let d = dir("zipin", false);
+    let (z, y) = (format!("{d}\\z.zip"), format!("{d}\\y.zip"));
+    zip_of(&z, &[("s/b.txt", "old"), ("k.txt", "k")]);
+    zip_of(&y, &[("q/w.txt", "w")]);
+    put(&format!("{d}\\s\\b.txt"), "new");
+    put(&format!("{d}\\s\\n.txt"), "n");
+    let ui = script(Some(Pick::Replace), Answer::Cancel);
+    let r = take_it(&[format!("{d}\\s"), format!("{y}\\q")], &z, false, &ui);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(*ui.asked.lock().unwrap(), ["clash 1"]);
+    assert_eq!(members(&z), ["k.txt", "q/w.txt", "s/b.txt", "s/n.txt"]);
+    let one = archive::copy_of(&format!("{z}\\s\\b.txt"), 99).unwrap().unwrap();
+    assert_eq!(get(&one).unwrap(), "new");
+    // Both kept, in a folder of the zip.
+    let r = take_it(&[format!("{d}\\s\\b.txt")], &format!("{z}\\s"), false, &script(Some(Pick::Both), Answer::Cancel));
+    assert!(r.error.is_none() && members(&z).contains(&"s/b (2).txt".into()));
+    // Not into itself, and a cancel changes nothing.
+    let was = fs::read(&z).unwrap();
+    assert!(take_it(&[d.clone()], &z, false, &Quiet).error.is_some());
+    assert!(take_it(&[format!("{d}\\s")], &z, true, &script(None, Answer::Cancel)).error.is_some());
+    assert_eq!(fs::read(&z).unwrap(), was);
+    assert_eq!(get(&format!("{d}\\s\\n.txt")).unwrap(), "n");
+    wipe(&d);
+}
+
+#[test]
+fn a_damaged_zip_loses_nothing() {
+    let d = dir("zipbad", false);
+    let z = format!("{d}\\z.zip");
+    zip_of(&z, &[("a.txt", &"some text ".repeat(500))]);
+    let mut b = fs::read(&z).unwrap();
+    b[45] ^= 0x55; // inside the packed data
+    fs::write(&z, &b).unwrap();
+    let to = format!("{d}\\to");
+    fs::create_dir(&to).unwrap();
+    let ui = script(None, Answer::Skip);
+    let r = take_it(&[format!("{z}\\a.txt")], &to, true, &ui);
+    assert!(r.error.is_some() && ui.asked.lock().unwrap().len() == 1);
+    assert!(tree(&to).is_empty() && fs::read(&z).unwrap() == b);
+    wipe(&d);
+}
+
+#[test]
+fn an_earlier_version_comes_back() {
+    let d = dir("restore", false);
+    let (now, was) = (format!("{d}\\f.txt"), format!("{d}\\old\\f.txt"));
+    put(&now, "now");
+    put(&was, "was");
+    let r = restore(None, was.clone(), now.clone(), false);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!((get(&now).unwrap(), get(&was).unwrap()), ("was".into(), "was".into()));
+    let u = carry_out(Do::Undo(r.undo), &Quiet, &Live::default());
+    assert!(u.error.is_none(), "{:?}", u.error);
+    assert_eq!(get(&now).unwrap(), "now");
+    wipe(&d);
+}
+
+#[test]
+fn what_the_administrator_copy_reports() {
+    let v = vec![Undo::MoveBack { at: r"C:\a b\ü".into(), dir: r"\\h\s".into(), name: "n".into() }, Undo::Remove { at: r"D:\x".into() }];
+    assert_eq!(unpack(&pack(&v)), v);
+    let b = pack(&v);
+    assert!(unpack(&b[..b.len() - 3]).is_empty(), "half a report counts for nothing");
+    for bad in ["r\0relative\n", "m\0C:\\a\0C:\\b\0..\\c\n", "x\0C:\\a\n", "r\0C:\\a\0C:\\b\n"] {
+        assert!(unpack(bad.as_bytes()).is_empty(), "{bad:?}");
+    }
+    // Through a real pipe: heard from the right process only.
+    let me = std::process::id();
+    let e = Ear::new().unwrap();
+    say(&e.name, &v);
+    assert_eq!(e.hear(me), v);
+    let e = Ear::new().unwrap();
+    say(&e.name, &v);
+    assert!(e.hear(me + 1).is_empty());
+    // Nobody spoke: this must not wait for ever.
+    assert!(Ear::new().unwrap().hear(me).is_empty());
+}

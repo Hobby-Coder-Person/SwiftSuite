@@ -1,5 +1,6 @@
 //! Background work. The UI thread never touches a disk or a shell extension to
 //! draw: everything here reports back through `Msg`.
+use crate::archive;
 use crate::cloud::CloudState;
 use crate::engine::{self, Listing};
 use crate::mft::{Index, helper};
@@ -26,6 +27,8 @@ pub struct Loaded {
     pub sync: bool,
     pub fs: bool,
     pub partial: bool,
+    /// The zip file this is inside of.
+    pub zip: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct NavItem {
@@ -43,19 +46,31 @@ pub enum Msg {
     Loaded { tab: u64, generation: u64, result: Result<Loaded, String> },
     /// The address turned out to be a file: open it.
     IsFile { tab: u64, generation: u64, path: String },
+    Unpinned(Option<String>),
+    /// A file of a zip as a file of its own; None when only Windows can do it.
+    Unpacked { path: String, result: Result<Option<String>, String> },
     Hits { tab: u64, generation: u64, hits: Listing, done: Option<String> },
     Changed { tab: u64, path: String },
     Image { key: String, image: Option<Image> },
     FolderState { dir: String, name: String, state: CloudState },
+    /// Values of extra columns, by item name.
+    Props { tab: u64, dir: String, items: Vec<(String, Vec<(u8, crate::columns::Val)>)>, last: bool },
     Preview { token: u64, path: String, what: Preview },
+    /// A page of the PDF in the preview pane.
+    Page { token: u64, page: usize, image: Option<Image> },
     /// What SwiftDrive is doing; None when it is not running.
     Drive(Option<crate::drive::Status>),
     /// An address SwiftDrive was asked for; `web` means open it, else copy it.
     Address { web: bool, result: Result<String, String> },
+    /// Where a network device can be set up, if it has a web page.
+    Device { path: String, page: Option<String> },
+    /// Whether Windows lets this computer look for others.
+    NetVisible(bool),
     /// An error from a background job, for the status bar.
     Note(String),
     Sizes { tab: u64, dir: String, result: Result<HashMap<String, u64>, String> },
-    Nav { under: String, items: Vec<NavItem> },
+    /// `more` when the list is still growing.
+    Nav { under: String, items: Vec<NavItem>, more: bool },
     OpDone { done: OpDone, kind: OpKind, rename: bool, dir: String },
 }
 
@@ -89,7 +104,7 @@ fn reason(e: &windows_core::Error) -> String {
     }
 }
 
-pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cancel: Arc<AtomicBool>) {
+pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let send = |result| tx.send(Msg::Loaded { tab, generation, result });
         if loc.fs {
@@ -99,45 +114,112 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cancel: Arc<AtomicBool>
                 // Show slow folders while they are still arriving.
                 if start.elapsed() > Duration::from_millis(150) && last.elapsed() > Duration::from_millis(400) {
                     last = Instant::now();
-                    send(Ok(Loaded { list: l.clone(), virt: vec![], sync: false, fs: true, partial: true }));
+                    send(Ok(Loaded { list: l.clone(), virt: vec![], sync: false, fs: true, partial: true, zip: None }));
                 }
                 true
             });
             match r {
                 Ok(list) => {
                     let sync = crate::cloud::in_sync_root(&loc.path);
-                    return send(Ok(Loaded { list, virt: vec![], sync, fs: true, partial: false }));
+                    return send(Ok(Loaded { list, virt: vec![], sync, fs: true, partial: false, zip: None }));
                 }
                 Err(_) if cancel.load(Relaxed) => return,
                 Err(e) => {
                     let is_file = std::fs::metadata(&loc.path).is_ok_and(|m| m.is_file());
-                    if !is_file {
+                    if !is_file && !(archive::looks(&loc.path) && archive::inside(&loc.path).is_some()) {
                         return send(Err(reason(&e)));
                     }
                 }
             }
         }
         shell::com_init();
+        if let Some((z, at)) = archive::inside(&loc.path) {
+            match archive::list(&z, &at) {
+                Ok(Some((list, virt))) => return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: Some(z) })),
+                Ok(None) => return tx.send(Msg::IsFile { tab, generation, path: loc.path }),
+                // Windows may still make sense of it.
+                Err(_) => {}
+            }
+        }
         let r = Pidl::parse(&loc.path).and_then(|p| {
             use windows::Win32::System::SystemServices::SFGAO_FOLDER;
             let folder = unsafe { p.item()?.GetAttributes(SFGAO_FOLDER) }.is_ok_and(|a| a.contains(SFGAO_FOLDER));
-            if folder { shell::list_virtual(&p).map(Some) } else { Ok(None) }
+            if !folder {
+                return Ok(None);
+            }
+            // Items that take long to find are shown as they come. A second
+            // thread does that, since this one is stuck until the next is found.
+            let got = Mutex::new((Listing::default(), Vec::<VirtualItem>::new()));
+            let done = AtomicBool::new(false);
+            let r = std::thread::scope(|s| {
+                let t = s.spawn(|| {
+                    let (mut shown, mut wait) = (0, 150);
+                    while !done.load(Relaxed) && !cancel.load(Relaxed) {
+                        std::thread::park_timeout(Duration::from_millis(wait));
+                        let g = got.lock().unwrap();
+                        if g.1.len() > shown && !done.load(Relaxed) {
+                            shown = g.1.len();
+                            let (list, virt) = (g.0.clone(), g.1.clone());
+                            drop(g);
+                            send(Ok(Loaded { list, virt, sync: false, fs: false, partial: true, zip: None }));
+                            // Copying a long list over and over would slow it down.
+                            wait = 150 + shown as u64 / 10;
+                        }
+                    }
+                });
+                let r = shell::each_virtual(&p, &cols, &mut |n, e, v| {
+                    let mut g = got.lock().unwrap();
+                    g.0.push(n, e);
+                    g.1.push(v);
+                    !cancel.load(Relaxed)
+                });
+                done.store(true, Relaxed);
+                t.thread().unpark();
+                r
+            });
+            r.map(|_| Some(got.into_inner().unwrap()))
         });
         if cancel.load(Relaxed) {
             return;
         }
         match r {
-            Ok(Some((list, virt))) => send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false })),
+            Ok(Some((list, virt))) => send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: None })),
             Ok(None) => tx.send(Msg::IsFile { tab, generation, path: loc.path }),
             Err(e) => send(Err(reason(&e))),
         }
     });
 }
 
+/// A zip changes when something in its folder does.
+pub fn watch_zip(tx: Tx, tab: u64, zip: &str, path: String, stop: Arc<AtomicBool>) {
+    if let Some((d, _)) = shell::split(zip) {
+        watch_as(tx, tab, d, path, stop);
+    }
+}
+/// Unpack one file of a zip to where a program can open it.
+pub fn unpack(tx: Tx, path: String) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        let result = archive::copy_of(&path, u64::MAX).map_err(|e| e.message().trim().to_string());
+        tx.send(Msg::Unpacked { path, result });
+    });
+}
+
+/// The Recycle Bin is a folder on each drive.
+pub fn watch_bin(tx: Tx, tab: u64, stop: Arc<AtomicBool>) {
+    let Some(me) = crate::info::my_sid() else { return };
+    for d in engine::fixed_drives() {
+        watch_as(tx.clone(), tab, format!(r"{}\$Recycle.Bin\{me}", d.trim_end_matches('\\')), crate::model::RECYCLE.into(), stop.clone());
+    }
+}
+
 /// Tell the tab when its folder changes, until `stop` is set.
 pub fn watch(tx: Tx, tab: u64, path: String, stop: Arc<AtomicBool>) {
+    watch_as(tx, tab, path.clone(), path, stop);
+}
+fn watch_as(tx: Tx, tab: u64, dir: String, path: String, stop: Arc<AtomicBool>) {
     std::thread::spawn(move || unsafe {
-        let w = engine::extended(&if path.ends_with(':') { format!("{path}\\") } else { path.clone() });
+        let w = engine::extended(&if dir.ends_with(':') { format!("{dir}\\") } else { dir });
         let Ok(h) = CreateFileW(PCWSTR(w.as_ptr()), FILE_LIST_DIRECTORY.0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, None) else { return };
         let Ok(ev) = CreateEventW(None, true, false, PCWSTR::null()) else {
             let _ = CloseHandle(h);
@@ -218,7 +300,8 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
         let mut indexed = false;
         // Building an index takes seconds on a big drive, longer than scanning
         // one folder, so below the top level only use one that is ready.
-        if fast && (root.len() <= 3 || index_ready(&root)) {
+        let opens = crate::query::Query::new(&query).reads_files();
+        if fast && !opens && !root.is_empty() && (root.len() <= 3 || index_ready(&root)) {
             match index_for(&root) {
                 Ok((ix, rel)) => {
                     ix.search(&query, &rel, hidden, &cancel, &sink);
@@ -227,6 +310,22 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
                 }
                 Err(e) => how = format!(" without the fast index: {e}"),
             }
+        }
+        if fast && !opens && root.is_empty() {
+            // The whole computer: every drive that has an index from it, the
+            // others the slower way.
+            for d in engine::fixed_drives() {
+                let full = |l: Listing| {
+                    let mut o = Listing::default();
+                    (0..l.len()).for_each(|i| o.push(&d.encode_utf16().chain([92]).chain(l.name16(i).iter().copied()).collect::<Vec<_>>(), l.entries[i]));
+                    sink(o);
+                };
+                match index_for(&format!("{d}\\")) {
+                    Ok((ix, rel)) => ix.search(&query, &rel, hidden, &cancel, &full),
+                    Err(_) => engine::search(&format!("{d}\\"), &query, hidden, &cancel, &full),
+                }
+            }
+            indexed = true;
         }
         if !indexed {
             engine::search(&root, &query, hidden, &cancel, &sink);
@@ -264,8 +363,32 @@ pub fn pin(tx: Tx, tab: u64, dir: String, paths: Vec<String>, keep: bool) {
     });
 }
 
-pub fn preview(tx: Tx, token: u64, path: String, dir: bool, hidden: bool, px: (u32, u32)) {
+pub fn preview(tx: Tx, token: u64, mut path: String, dir: bool, hidden: bool, px: (u32, u32)) {
     std::thread::spawn(move || {
+        if archive::looks(&path) && let Some((zip, at)) = archive::inside(&path) {
+            if let Ok(Some((l, _))) = archive::list(&zip, &at) {
+                return tx.send(Msg::Preview { token, path, what: preview::listed(l, true) });
+            }
+            match archive::copy_of(&path, 256 << 20) {
+                Ok(Some(p)) => path = p,
+                Ok(None) => return tx.send(Msg::Preview { token, path, what: Preview::Note("Open this file to give its password.".into()) }),
+                Err(e) => return tx.send(Msg::Preview { token, path, what: Preview::Note(e.message().trim().to_string()) }),
+            }
+        }
+        if !dir && path.to_lowercase().ends_with(".pdf") {
+            unsafe {
+                use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            match crate::pdf::open(&path) {
+                Ok((pages, book)) => {
+                    tx.send(Msg::Preview { token, path, what: Preview::Pages(pages) });
+                    return book.serve(|page, image| tx.send(Msg::Page { token, page, image }));
+                }
+                Err(Some(note)) => return tx.send(Msg::Preview { token, path, what: Preview::Note(note) }),
+                Err(None) => {}
+            }
+        }
         shell::com_init();
         let what = preview::make(&path, dir, hidden, px);
         tx.send(Msg::Preview { token, path, what });
@@ -317,22 +440,37 @@ pub fn make(tx: Tx, dir: String, rename: bool, f: impl FnOnce() -> windows_core:
     });
 }
 
+/// Take folders off Home, then show what is left.
+pub fn unpin(tx: Tx, paths: Vec<String>) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        let error = paths.iter().filter_map(|p| shell::unpin(p).err()).next().map(|e| e.message().trim().to_string());
+        tx.send(Msg::Unpinned(error));
+        nav(tx, "pins".into());
+    });
+}
+
 /// Sub-folders for the navigation tree. `under` may be "pins" for Quick access.
 pub fn nav(tx: Tx, under: String) {
     std::thread::spawn(move || {
-        let items = if under == "pins" || under.starts_with("::") {
+        let items = if under == "pins" || !Loc::new(&under).fs {
             shell::com_init();
             let src = if under == "pins" { crate::model::HOME } else { &under };
-            let mut v: Vec<NavItem> = match Pidl::parse(src).and_then(|p| shell::list_virtual(&p)) {
-                Ok((l, v)) => v.into_iter().enumerate().filter(|(_, v)| v.folder && (under != "pins" || v.is_fs)).map(|(i, v)| NavItem { label: l.name(i), path: v.parse }).collect(),
-                Err(_) => vec![],
-            };
-            if under == crate::model::THIS_PC {
-                v.retain(|i| i.path.len() == 3);
-            }
-            v
+            let mut out: Vec<NavItem> = vec![];
+            let _ = Pidl::parse(src).and_then(|p| shell::each_virtual(&p, &[], &mut |n, _, v| {
+                let zip = v.parse.to_lowercase().ends_with(".zip");
+                if v.folder && !zip && (under != "pins" || v.is_fs) {
+                    out.push(NavItem { label: String::from_utf16_lossy(n), path: v.parse });
+                    if under == crate::model::NETWORK {
+                        // Computers turn up over half a minute.
+                        tx.send(Msg::Nav { under: under.clone(), items: out.clone(), more: true });
+                    }
+                }
+                true
+            }));
+            out
         } else {
-            let Ok(l) = engine::list_dir(&under, &AtomicBool::new(false), |_| true) else { return tx.send(Msg::Nav { under, items: vec![] }) };
+            let Ok(l) = engine::list_dir(&under, &AtomicBool::new(false), |_| true) else { return tx.send(Msg::Nav { under, items: vec![], more: false }) };
             let mut idx: Vec<u32> = (0..l.len() as u32).filter(|&i| {
                 let a = l.entries[i as usize].attrs;
                 a & engine::ATTR_DIR != 0 && a & engine::ATTR_HIDDEN == 0
@@ -340,7 +478,49 @@ pub fn nav(tx: Tx, under: String) {
             engine::sort(&l, &mut idx, engine::SortBy::Name, false, &|_| 0, false);
             idx.iter().map(|&i| NavItem { label: l.name(i as usize), path: shell::join(&under, &l.name(i as usize)) }).collect()
         };
-        tx.send(Msg::Nav { under, items });
+        tx.send(Msg::Nav { under, items, more: false });
+    });
+}
+
+pub fn device_page(tx: Tx, path: String) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        let page = crate::info::device_page(&path);
+        tx.send(Msg::Device { path, page });
+    });
+}
+
+pub fn net_visible(tx: Tx) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        if let Ok(v) = shell::net_visible() {
+            tx.send(Msg::NetVisible(v));
+        }
+    });
+}
+
+/// Read extra columns for these files, a batch at a time. Each is a name, and
+/// whether opening the file would download it.
+pub fn props(tx: Tx, tab: u64, dir: String, names: Vec<(String, bool)>, cols: Vec<u8>, cancel: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        const STEP: usize = 16;
+        let n = std::thread::available_parallelism().map_or(2, |c| c.get()).min(4);
+        std::thread::scope(|s| for _ in 0..n {
+            s.spawn(|| {
+                shell::com_init();
+                loop {
+                    let a = next.fetch_add(STEP, Relaxed);
+                    if a >= names.len() || cancel.load(Relaxed) {
+                        return;
+                    }
+                    let at = |n: &str| if dir.starts_with("::") { n.to_string() } else { shell::join(&dir, n) };
+                    let items = names[a..(a + STEP).min(names.len())].iter().map(|(n, fast)| (n.clone(), crate::columns::of_file(&at(n), &cols, *fast))).collect();
+                    tx.send(Msg::Props { tab, dir: dir.clone(), items, last: false });
+                }
+            });
+        });
+        tx.send(Msg::Props { tab, dir: dir.clone(), items: vec![], last: true });
     });
 }
 
@@ -389,7 +569,10 @@ impl Pool {
                     };
                     match job {
                         Job::Image { key, path, size, thumb, cached_only } => {
-                            let image = shell::Pidl::parse(&path).and_then(|p| p.item()).ok().and_then(|i| shell::image(&i, size, thumb, cached_only));
+                            let image = match path.strip_prefix('?') {
+                                Some(ext) => shell::pretend(ext),
+                                None => shell::Pidl::parse(&path),
+                            }.and_then(|p| p.item()).ok().and_then(|i| shell::image(&i, size, thumb, cached_only));
                             tx.send(Msg::Image { key, image });
                         }
                         Job::FolderState { dir, name } => {

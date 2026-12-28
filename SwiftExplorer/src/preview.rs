@@ -15,6 +15,7 @@ pub enum Preview {
     Picture { image: Image, w: u32, h: u32 },
     Text { lines: Vec<String>, cut: bool },
     Folder { items: Vec<Child>, folders: usize, files: usize, bytes: u64 },
+    Pages(crate::pdf::Pages),
     /// Let the installed preview handler draw it.
     Handler,
 }
@@ -65,6 +66,9 @@ fn folder(path: &str, hidden: bool) -> Preview {
         Ok(l) => l,
         Err(e) => return Preview::Note(e.message().trim().to_string()),
     };
+    listed(l, hidden)
+}
+pub fn listed(l: engine::Listing, hidden: bool) -> Preview {
     let mut idx: Vec<u32> = (0..l.len() as u32).filter(|&i| hidden || l.entries[i as usize].attrs & engine::ATTR_HIDDEN == 0).collect();
     engine::sort(&l, &mut idx, SortBy::Name, false, &|_| 0, false);
     let items: Vec<Child> = idx.iter().map(|&i| Child { name: l.name(i as usize), dir: l.entries[i as usize].is_dir(), size: l.entries[i as usize].size }).collect();
@@ -78,6 +82,11 @@ pub fn picture(path: &str, px: (u32, u32)) -> Result<(Image, u32, u32)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let d = f.CreateDecoderFromFilename(PCWSTR(wide(path).as_ptr()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        decoded(&f, &d, px)
+    }
+}
+pub fn decoded(f: &IWICImagingFactory, d: &IWICBitmapDecoder, px: (u32, u32)) -> Result<(Image, u32, u32)> {
+    unsafe {
         // Icons hold several sizes; show the largest.
         let mut best = (d.GetFrame(0)?, 0u32, 0u32);
         best.0.GetSize(&mut best.1, &mut best.2)?;

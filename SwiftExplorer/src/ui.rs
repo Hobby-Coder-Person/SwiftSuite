@@ -21,6 +21,7 @@ impl App {
         let mut ps = PAINTSTRUCT::default();
         unsafe { BeginPaint(self.hwnd, &mut ps) };
         let (w, h) = self.client;
+        let mut said = false;
         let mut g = std::mem::replace(&mut self.gfx, None).unwrap();
         g.scale = self.scale;
         let epoch = g.epoch;
@@ -31,18 +32,86 @@ impl App {
             self.draw(w as f32 / self.scale, h as f32 / self.scale);
             g = self.gfx.take().unwrap();
             g.end();
+            said = crate::access::on();
         }
         if g.epoch != epoch {
             self.images.clear();
+            self.preview_bmp = None;
+            self.pages.clear();
             self.redraw();
         }
         self.gfx = Some(g);
         unsafe {
             let _ = EndPaint(self.hwnd, &ps);
         }
+        if said {
+            self.describe();
+        }
     }
 
-    fn g(&self) -> &crate::gfx::Gfx {
+    /// Tell assistive tools what is on screen.
+    fn describe(&self) {
+        use crate::access::{Item, Role, id, publish};
+        let t = &self.tabs[self.cur];
+        let around = |want: fn(&Hit) -> bool| self.hits.iter().filter(|h| want(&h.1)).map(|h| h.0).reduce(|a, b| {
+            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+            r(x, y, a.right().max(b.right()) - x, a.bottom().max(b.bottom()) - y)
+        }).unwrap_or_default();
+        let (tabs, tree, list) = (id("tabs"), id("tree"), id("list"));
+        let mut v = vec![Item::new("tabs", 0, Role::TabBar, "Tabs", around(|h| matches!(h, Hit::Tab(_)))), Item::new("tree", 0, Role::Tree, "Navigation pane", around(|h| matches!(h, Hit::Tree))), Item::new("list", 0, Role::List, "Items view", self.items)];
+        let focused = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == self.hwnd;
+        for (q, h) in &self.hits {
+            if q.w <= 1.0 || q.h <= 1.0 {
+                continue;
+            }
+            let b = |k: &str, n: &str| Item::new(k, 0, Role::Button, n, *q);
+            let i = match h {
+                Hit::Tab(i) => Item { parent: tabs, role: Role::Tab, selected: Some(*i == self.cur), ..b(&format!("tab{}", self.tabs[*i].id), &self.tabs[*i].title) },
+                Hit::TabClose(i) => b(&format!("tabx{}", self.tabs[*i].id), &format!("Close tab {}", self.tabs[*i].title)),
+                Hit::Min => Item { sys: 0xF020, ..b("min", "Minimise") },
+                Hit::Max => Item { sys: if self.maximized { 0xF120 } else { 0xF030 }, ..b("max", if self.maximized { "Restore" } else { "Maximise" }) },
+                Hit::Close => Item { sys: 0xF060, ..b("close", "Close") },
+                Hit::Crumb(p) => b(&format!("crumb{p}"), &t.loc.crumbs().into_iter().find(|c| c.1 == *p).map_or(String::new(), |c| c.0)),
+                Hit::CrumbMenu(p) => b(&format!("crumbs{p}"), "Folders inside"),
+                Hit::Address => b("address", "Address"),
+                Hit::Cmd(c) => b(&format!("cmd{c:?}"), crate::app::cmd_name(*c).unwrap_or("Command")),
+                Hit::Node(i) => Item { parent: tree, role: Role::Node, open: self.tree[*i].can_open.then_some(self.tree[*i].open), selected: Some(self.tree[*i].path.eq_ignore_ascii_case(&t.loc.path)), ..b(&format!("node{}", self.tree[*i].path), &self.tree[*i].label) },
+                Hit::NodeArrow(i) => Item { parent: id(&format!("node{}", self.tree[*i].path)), ..b(&format!("arrow{}", self.tree[*i].path), if self.tree[*i].open { "Collapse" } else { "Expand" }) },
+                Hit::Item(p) => {
+                    let Some(k) = t.at(*p) else { continue };
+                    let help = self.about(k).split_once('\n').map_or(String::new(), |x| x.1.replace('\n', ", "));
+                    Item { parent: list, role: Role::Item, selected: Some(t.sel[k]), focus: focused && t.focus == *p && (self.keys || t.sel[k]), help, place: Some((*p as i32 + 1, t.order.len() as i32)), ..b(&format!("item{}", t.list.name(k)), &self.display_name(k)) }
+                }
+                Hit::Check(p) => Item { parent: list, role: Role::Check, selected: Some(t.is_sel(*p)), ..b(&format!("tick{p}"), "Select") },
+                Hit::Group(g) => Item { parent: list, ..b(&format!("group{g}"), &format!("{}, {} items", t.groups[*g].0, t.groups[*g].1.len)) },
+                Hit::Column(c) => Item { role: Role::Heading, ..b(&format!("col{}", c.key()), c.title()) },
+                Hit::ColumnFilter(c) => b(&format!("filter{}", c.key()), &format!("Filter by {}", c.title())),
+                _ => continue,
+            };
+            v.push(i);
+        }
+        if let Some((s, x, y)) = &self.tip {
+            v.push(Item::new("tip", 0, Role::Text, s, r(*x, *y, 100.0, 20.0)));
+        }
+        v.push(Item::new("status", 0, Role::Text, &self.status, r(0.0, self.client.1 as f32 / self.scale - STATUS_H, 400.0, STATUS_H)));
+        publish(self.hwnd, &format!("{} - SwiftExplorer", t.title), self.scale, v);
+    }
+
+    /// A small box with a few words beside the pointer.
+    fn draw_words(&mut self, w: f32, h: f32) {
+        let Some((s, x, y)) = self.tip.clone() else { return };
+        let lines: Vec<&str> = s.lines().collect();
+        let bw = lines.iter().map(|l| self.g().measure(l, F::SmallLeft)).fold(0.0, f32::max).min(w * 0.7) + 18.0;
+        let bh = lines.len() as f32 * 17.0 + 12.0;
+        let q = r((x + 12.0).min(w - bw - 4.0).max(4.0), if y + 22.0 + bh > h { y - bh - 6.0 } else { y + 22.0 }, bw, bh);
+        self.g().round(q, 4.0, self.theme.field | 0xff000000);
+        self.g().frame(q, 4.0, self.theme.line, 1.0);
+        for (k, l) in lines.iter().enumerate() {
+            self.g().text(l, r(q.x + 9.0, q.y + 6.0 + k as f32 * 17.0, bw - 12.0, 17.0), F::SmallLeft, self.theme.text);
+        }
+    }
+
+    pub fn g(&self) -> &crate::gfx::Gfx {
         self.gfx.as_ref().unwrap()
     }
     fn hot(&self, h: &Hit) -> bool {
@@ -92,6 +161,7 @@ impl App {
             self.draw_side(r(w - side, top, side, bottom - top));
         }
         self.draw_status(r(0.0, bottom, w, STATUS_H));
+        self.draw_words(w, h);
         if let Some(b) = self.band {
             let c = self.theme.accent;
             self.g().fill(b, c & 0x00ffffff | 0x30000000);
@@ -217,7 +287,8 @@ impl App {
     fn draw_cmds(&mut self, w: f32) {
         let y = TITLE_H + NAV_H + 5.0;
         let t = &self.tabs[self.cur];
-        let (sel, one, fs) = (t.sel_count > 0, t.sel_count == 1, t.loc.fs && !t.searching);
+        let (sel, one, fs) = (t.sel_count > 0, t.sel_count == 1, t.writable());
+        let zipped = t.zip_here().is_some();
         let paste = self.can_paste && fs;
         let bin = t.loc.path == RECYCLE;
         let mut x = 10.0;
@@ -233,7 +304,7 @@ impl App {
         put(self, "\u{E8C8}", "", Cmd::Copy, sel);
         put(self, "\u{E77F}", "", Cmd::Paste, paste);
         put(self, "\u{E8AC}", "", Cmd::Rename, one || sel && fs);
-        put(self, "\u{E72D}", "", Cmd::Share, sel);
+        put(self, "\u{E72D}", "", Cmd::Share, sel && !zipped);
         put(self, "\u{E74D}", "", Cmd::Delete, sel);
         put(self, "\u{E8CB}", "Sort", Cmd::MenuSort, true);
         put(self, "\u{E8A9}", "View", Cmd::MenuView, true);
@@ -322,6 +393,7 @@ impl App {
             s += &format!("    |    OneDrive: {}", d.text);
         }
         self.g().text(&s, r(14.0, q.y, q.w - 110.0, q.h), F::SmallLeft, self.theme.sub);
+        self.status = s;
         for (k, (gl, v)) in [("\u{E8FD}", View::Details), ("\u{E8A9}", View::Large)].into_iter().enumerate() {
             let b = r(q.right() - 72.0 + k as f32 * 32.0, q.y + 1.0, 28.0, 24.0);
             if self.tabs[self.cur].look.view == v {
@@ -336,7 +408,9 @@ impl App {
     fn draw_view(&mut self) {
         let a = self.content;
         self.hit(a, Hit::Body);
-        let details = self.tabs[self.cur].look.view == View::Details;
+        // Home has no headings: its folders come first, as tiles.
+        let details = self.tabs[self.cur].look.view == View::Details && !self.tabs[self.cur].tiles_first();
+        let a = self.draw_tip(a);
         let head = if details { HEAD_H } else { 0.0 };
         let pad = if details { 0.0 } else { 10.0 };
         let area = r(a.x + pad, a.y + head + pad * 0.6, a.w - pad - 12.0, a.h - head - pad * 0.6);
@@ -350,7 +424,7 @@ impl App {
         let cols = self.widths(area.w);
 
         self.g().clip(r(a.x, area.y, a.w, area.h));
-        for (gi, _, y) in &l.secs {
+        for crate::model::Sec { group: gi, y, .. } in &l.secs {
             let Some(gi) = gi else { continue };
             let gy = oy + y - GROUP_H;
             if gy > area.bottom() || gy + GROUP_H < area.y {
@@ -365,15 +439,17 @@ impl App {
         let view = if l.sideways { r(scroll, 0.0, area.w, area.h) } else { r(0.0, scroll, area.w, area.h) };
         for pos in l.range(view).into_iter().flatten() {
             let c = l.cell(pos);
-            self.draw_item(pos, r(c.x + ox, c.y + oy, c.w, c.h), &cols);
+            self.draw_item(pos, l.view_at(pos), r(c.x + ox, c.y + oy, c.w, c.h), &cols);
         }
         self.g().unclip();
+        self.fetch_props();
 
         let t = &self.tabs[self.cur];
         if t.order.is_empty() {
             let m = match &t.error {
                 Some(e) => e.clone(),
                 None if t.loading => String::new(),
+                None if t.filter.is_some() => "No items match the filter.".into(),
                 None if t.searching => "No items match your search.".into(),
                 None => "This folder is empty.".into(),
             };
@@ -402,10 +478,10 @@ impl App {
     /// Column rectangles as (column, x offset, width).
     pub fn widths(&self, w: f32) -> Vec<(Col, f32, f32)> {
         let cols = self.tabs[self.cur].columns();
-        let rest: f32 = cols.iter().filter(|c| **c != Col::Name).map(|c| self.set.col_w[*c as usize]).sum();
+        let rest: f32 = cols.iter().filter(|c| **c != Col::Name).map(|c| self.set.col_w[c.index()]).sum();
         let mut x = 0.0;
         cols.into_iter().map(|c| {
-            let k = if c == Col::Name { self.set.col_w[0].min((w - rest).max(160.0)) } else { self.set.col_w[c as usize] };
+            let k = if c == Col::Name { self.set.col_w[0].min((w - rest).max(160.0)) } else { self.set.col_w[c.index()] };
             x += k;
             (c, x - k, k)
         }).collect()
@@ -420,13 +496,28 @@ impl App {
             if self.hot(&Hit::Column(c)) {
                 self.g().fill(cq, self.theme.hover);
             }
-            let right = c == Col::Size;
+            let right = c.number();
             self.g().text(c.title(), cq.inset(if c == Col::Name { 14.0 } else { 8.0 }, 0.0), if right { F::SmallRight } else { F::SmallLeft }, self.theme.sub);
             if c.sort() == Some(look.sort) {
                 self.g().text(if look.desc { "\u{E70D}" } else { "\u{E70E}" }, r(cq.x + w / 2.0 - 8.0, cq.y - 1.0, 16.0, 10.0), F::IconSmall, self.theme.sub);
             }
             self.g().fill(r(cq.right() - 1.0, q.y + 6.0, 1.0, q.h - 12.0), self.theme.line);
             self.hit(cq, Hit::Column(c));
+            // Which groups to show, under the arrow at the end.
+            let by = c.group();
+            let used = by.is_some() && self.tabs[self.cur].filter.as_ref().map(|f| f.0) == by;
+            if by.is_some() && (used || self.hot(&Hit::Column(c)) || self.hot(&Hit::ColumnFilter(c))) {
+                let b = r(cq.right() - 22.0, cq.y + 2.0, 18.0, cq.h - 4.0);
+                self.g().round(b, 3.0, if self.hot(&Hit::ColumnFilter(c)) { self.theme.sel } else { self.theme.panel });
+                self.g().text(if used { "\u{E71C}" } else { "\u{E70D}" }, b, F::IconSmall, if used { self.theme.accent } else { self.theme.sub });
+            }
+            if by.is_some() {
+                self.hit(r(cq.right() - 22.0, cq.y + 2.0, 18.0, cq.h - 4.0), Hit::ColumnFilter(c));
+            }
+        }
+        if let Drag::MoveColumn(k, at) = self.drag {
+            let x = cols.iter().filter(|c| c.0 != k && q.x + c.1 + c.2 / 2.0 < at).map(|c| c.1 + c.2).fold(cols[0].2, f32::max);
+            self.g().fill(r(q.x + x - 1.5, q.y, 3.0, q.h), self.theme.accent);
         }
         for &(c, x, w) in cols {
             self.hit(r(q.x + x + w - 4.0, q.y, 8.0, q.h), Hit::ColumnEdge(c));
@@ -434,19 +525,21 @@ impl App {
         self.g().fill(r(q.x, q.bottom() - 1.0, q.w, 1.0), self.theme.line);
     }
 
-    fn draw_item(&mut self, pos: usize, q: R, cols: &[(Col, f32, f32)]) {
+    fn draw_item(&mut self, pos: usize, view: View, q: R, cols: &[(Col, f32, f32)]) {
         let t = &self.tabs[self.cur];
         let Some(i) = t.at(pos) else { return };
         let e = t.list.entries[i];
-        let (sel, focus, view, dir) = (t.sel[i], t.focus == pos, t.look.view, t.is_folder(i));
+        let (sel, focus, dir) = (t.sel[i], t.focus == pos, t.is_folder(i));
         let path = t.path(i);
         let name = self.display_name(i);
         let t = &self.tabs[self.cur];
         let cut = self.cut.contains(&path);
         let alpha = if cut || e.attrs & engine::ATTR_HIDDEN != 0 { 0.5 } else { 1.0 };
         let cloud = t.cloud(i);
-        let (type_name, folder) = (t.type_of(i).to_string(), t.list.name(i).rsplit_once('\\').map_or(String::new(), |x| x.0.to_string()));
+        let (type_name, folder) = (t.type_of(i).to_string(), t.place(i));
         let space = t.virt.get(i).and_then(|v| v.space);
+        let virt = !t.virt.is_empty();
+        let file = t.virt.get(i).is_none_or(|v| v.is_fs);
         if crate::cloud::needs_shell(e.attrs, e.tag) {
             self.want_folder_state(i);
         }
@@ -461,6 +554,8 @@ impl App {
             self.g().frame(back, 4.0, self.theme.text & 0x00ffffff | 0x90000000, 1.0);
         }
         self.hit_in(back, self.items, Hit::Item(pos));
+        // The tick box shows on what is picked and under the pointer.
+        let check = self.set.checks && (sel || self.hot(&Hit::Item(pos)) || self.hot(&Hit::Check(pos)));
         let editing = self.renaming == Some(pos);
         let (tc, sc) = if alpha < 1.0 { (self.theme.sub, self.theme.sub) } else { (self.theme.text, self.theme.sub) };
 
@@ -483,11 +578,18 @@ impl App {
                         Col::Status => self.cloud_mark(cloud, r(cq.x + 8.0, cq.y + (q.h - 16.0) / 2.0, 16.0, 16.0)),
                         Col::Folder => self.g().text(&folder, inner, F::Left, sc),
                         Col::Modified => self.g().text(&engine::format_time(e.modified), inner, F::Left, sc),
+                        Col::Prop(k) => match self.tabs[self.cur].prop(i, k).map(|v| v.text.clone()) {
+                            Some(s) => self.g().text(&s, inner, if c.number() { F::Right } else { F::Left }, sc),
+                            None if !virt => self.want_props(i),
+                            None => {}
+                        },
                         Col::Created => self.g().text(&engine::format_time(e.created), inner, F::Left, sc),
                         Col::Type => self.g().text(&type_name, inner, F::Left, sc),
                         Col::Size => {
                             if !dir || e.tag == engine::DIR_SIZED {
-                                self.g().text(&engine::format_size(e.size), inner, F::Right, sc);
+                                if !virt || e.size > 0 {
+                                    self.g().text(&engine::format_size(e.size), inner, F::Right, sc);
+                                }
                             } else if let Some((free, total)) = space {
                                 self.g().text(&format!("{} free of {}", engine::format_bytes(free), engine::format_bytes(total)), inner, F::Right, sc);
                             }
@@ -535,8 +637,11 @@ impl App {
                     self.g().round(r(b.x, b.y, b.w * used, b.h), 2.0, if used > 0.9 { 0xffda2626 } else { self.theme.accent });
                     self.g().text(&format!("{} free of {}", engine::format_bytes(free), engine::format_bytes(total)), r(x, q.y + 42.0, tw, 16.0), F::SmallLeft, sc);
                 } else {
-                    self.g().text(&type_name, r(x, q.y + 26.0, tw, 16.0), F::SmallLeft, sc);
-                    if !dir {
+                    let under = if type_name.is_empty() && !file {
+                        self.tabs[self.cur].prop(i, crate::columns::at("System.Category")).map_or(String::new(), |v| v.text.clone())
+                    } else if self.tabs[self.cur].tiles_first() { folder.clone() } else { type_name.clone() };
+                    self.g().text(&under, r(x, q.y + 26.0, tw, 16.0), F::SmallLeft, sc);
+                    if !dir && file {
                         let sq = if view == View::Tiles { r(x, q.y + 42.0, tw, 16.0) } else { r(q.right() - 220.0, q.y + 26.0, 200.0, 16.0) };
                         self.g().text(&engine::format_bytes(e.size), sq, if view == View::Tiles { F::SmallLeft } else { F::SmallRight }, sc);
                     }
@@ -546,6 +651,62 @@ impl App {
                 }
             }
         }
+        if self.set.checks && !editing {
+            self.tick_box(pos, sel, check, q, view);
+        }
+    }
+
+    fn tick_box(&mut self, pos: usize, sel: bool, seen: bool, q: R, view: View) {
+        let b = if view == View::Details { r(q.x + 1.0, q.y + (q.h - 14.0) / 2.0, 14.0, 14.0) } else { r(q.x + 6.0, q.y + 5.0, 14.0, 14.0) };
+        if seen {
+            self.g().round(b, 3.0, if sel { self.theme.accent } else { self.theme.field });
+        }
+        if sel && seen {
+            self.g().text("\u{E73E}", b, F::IconSmall, 0xffffffff);
+        } else if seen {
+            self.g().frame(b, 3.0, self.theme.sub, 1.0);
+        }
+        self.hit_in(b.inset(-2.0, -2.0), self.items, Hit::Check(pos));
+    }
+
+    /// Ask for the extra columns of an item on screen.
+    fn want_props(&mut self, i: usize) {
+        let t = &self.tabs[self.cur];
+        let n = t.list.name(i);
+        if !t.asked.contains(&n) {
+            self.props_want.push((n, t.list.entries[i].attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0));
+        }
+    }
+
+    /// What a column says about an item.
+    pub fn cell_text(&self, i: usize, c: Col) -> String {
+        let t = &self.tabs[self.cur];
+        let e = t.list.entries[i];
+        match c {
+            Col::Name => self.display_name(i),
+            Col::Status => t.cloud(i).label().into(),
+            Col::Folder => t.place(i),
+            Col::Modified => engine::format_time(e.modified),
+            Col::Created => engine::format_time(e.created),
+            Col::Type => t.type_of(i).into(),
+            Col::Size if t.is_folder(i) && e.tag != engine::DIR_SIZED => String::new(),
+            Col::Size => engine::format_size(e.size),
+            Col::Prop(k) => t.prop(i, k).map_or(String::new(), |v| v.text.clone()),
+        }
+    }
+
+    /// A line above the list when something keeps it from being complete.
+    fn draw_tip(&mut self, a: R) -> R {
+        if !(self.hidden_net && self.tabs[self.cur].loc.path == crate::model::NETWORK) {
+            return a;
+        }
+        let q = r(a.x + 10.0, a.y + 8.0, a.w - 20.0, 40.0);
+        self.g().round(q, 4.0, self.theme.panel);
+        self.g().frame(q, 4.0, self.theme.line, 1.0);
+        self.g().text("\u{E946}", r(q.x + 8.0, q.y, 26.0, q.h), F::Icon, self.theme.accent);
+        self.g().text("Network discovery is turned off, so other computers and devices don't show here.", r(q.x + 42.0, q.y, q.w - 170.0, q.h), F::Left, self.theme.text);
+        self.button(r(q.right() - 116.0, q.y + 5.0, 108.0, 30.0), "", "Open settings", Hit::Cmd(Cmd::NetSettings), true);
+        r(a.x, a.y + 52.0, a.w, a.h - 52.0)
     }
 
     /// The same marks Explorer's Status column uses.
@@ -636,6 +797,45 @@ impl App {
                     self.g().image(b, body.inset(15.0, 6.0), 1.0);
                 }
             }
+            Preview::Pages(p) => {
+                self.g().text(&name, head, F::Bold, text);
+                let w = body.w - 30.0;
+                let tall = |i: usize| w * p.sizes[i].1 / p.sizes[i].0;
+                let all: f32 = (0..p.sizes.len()).map(|i| tall(i) + 10.0).sum();
+                self.side_scroll = self.side_scroll.min(max(all));
+                let px = (w * self.scale).round().max(16.0) as u32;
+                self.g().clip(body);
+                let (mut y, mut now, mut near) = (body.y - self.side_scroll, 0, vec![]);
+                for i in 0..p.sizes.len() {
+                    let q = r(body.x + 15.0, y, w, tall(i));
+                    y += q.h + 10.0;
+                    if q.y < body.y + body.h / 2.0 {
+                        now = i;
+                    }
+                    // Half a view ahead, so that pages are there when scrolled to.
+                    if q.bottom() < body.y - body.h * 0.5 || q.y > body.bottom() + body.h * 0.5 {
+                        continue;
+                    }
+                    near.push(i);
+                    if q.bottom() > body.y && q.y < body.bottom() {
+                        self.g().fill(q, 0xffffffff);
+                        if let Some((_, Some(b))) = self.pages.get(&i) {
+                            self.g().image(b, q, 1.0);
+                        }
+                        self.g().frame(q, 0.0, self.theme.line, 1.0);
+                    }
+                }
+                self.g().unclip();
+                self.pages.retain(|i, _| near.contains(i));
+                for i in near.into_iter().rev() {
+                    let e = self.pages.entry(i).or_default();
+                    if e.0 != px {
+                        e.0 = px;
+                        let _ = p.ask.send((i, px));
+                    }
+                }
+                self.g().text(&format!("Page {} of {}", now + 1, p.sizes.len()), under, F::SmallLeft, sub);
+            }
             Preview::Text { lines, cut } => {
                 self.g().text(&name, head, F::Bold, text);
                 self.g().text(&format!("{} lines{}", lines.len(), if *cut { " (start of the file)" } else { "" }), under, F::SmallLeft, sub);
@@ -696,12 +896,19 @@ impl App {
         let virt = !t.virt.is_empty();
         let px = (size * self.scale).round() as i32;
         let ext = t.list.ext(i);
-        let own = virt || matches!(ext.as_str(), ".exe" | ".lnk" | ".url" | ".ico" | ".cur" | ".ani" | ".scr" | ".msc" | ".cpl" | ".appref-ms" | ".website" | ".library-ms")
-            || e.is_dir() && e.attrs & (1 | engine::ATTR_SYSTEM) != 0; // read-only or system marks a customised folder
+        let zipped = t.zip_here().is_some();
+        let own = !zipped && (virt && (e.is_dir() || t.virt.get(i).is_none_or(|v| !v.is_fs)) || matches!(ext.as_str(), ".exe" | ".lnk" | ".url" | ".ico" | ".cur" | ".ani" | ".scr" | ".msc" | ".cpl" | ".appref-ms" | ".website" | ".library-ms")
+            || e.is_dir() && e.attrs & (1 | engine::ATTR_SYSTEM) != 0); // read-only or system marks a customised folder
         let key = if own { format!("i|{px}|{path}") } else { format!("e|{px}|{}", if e.is_dir() { "\\" } else { &ext }) };
+        if zipped {
+            // There is no such file, only its type.
+            self.draw_image(key, &format!("?{}", if e.is_dir() { "\\" } else { &ext }), px, false, false, q, alpha);
+            return;
+        }
         // Large folder icons show what is inside, as Explorer's do.
         let inside = e.is_dir() && size >= 48.0 && !virt;
-        if size >= 32.0 && !e.is_dir() || inside {
+        let real = t.virt.get(i).is_none_or(|v| v.is_fs);
+        if size >= 32.0 && !e.is_dir() && real || inside {
             let tk = format!("t|{px}|{}|{path}", e.modified);
             let online = e.attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0 || e.is_dir() && (crate::cloud::is_cloud_tag(e.tag) || path.starts_with(r"\\"));
             if self.draw_image(tk, &path, px, true, online, q, alpha) {

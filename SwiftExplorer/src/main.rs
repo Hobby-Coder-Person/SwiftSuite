@@ -22,4 +22,8 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     }
+    // Everything of ours is finished here. An ordinary exit would now unload
+    // parts of Windows whose threads are gone; its PDF engine then waits for
+    // them forever.
+    swiftexplorer::engine::leave();
 }

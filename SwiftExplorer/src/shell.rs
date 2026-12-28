@@ -27,7 +27,7 @@ impl Drop for Pidl {
 }
 impl Clone for Pidl {
     fn clone(&self) -> Self {
-        Pidl(unsafe { ILClone(self.0) })
+        Pidl(if self.0.is_null() { self.0 } else { unsafe { ILClone(self.0) } })
     }
 }
 impl Pidl {
@@ -70,8 +70,77 @@ pub fn known_folder(id: &GUID) -> Option<String> {
     unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take) }
 }
 
+/// This program's own icon, for windows.
+pub fn app_icon(small: bool) -> HICON {
+    let s = unsafe { GetSystemMetrics(if small { SM_CXSMICON } else { SM_CXICON }) };
+    let m = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(None) }.unwrap_or_default();
+    unsafe { LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, s, s, LR_SHARED) }.map_or(HICON::default(), |h| HICON(h.0))
+}
+
+fn reg_text(key: &str, name: &str) -> Option<String> {
+    let mut b = [0u16; 1024];
+    let mut n = size_of_val(&b) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
+    r.is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)])).filter(|s| !s.is_empty())
+}
+fn reg_keys(key: &str) -> Vec<String> {
+    let mut out = vec![];
+    unsafe {
+        let mut h = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), None, KEY_READ, &mut h).is_err() {
+            return out;
+        }
+        for i in 0.. {
+            let mut b = [0u16; 256];
+            let mut n = 256;
+            if RegEnumKeyExW(h, i, Some(PWSTR(b.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&b[..n as usize]));
+        }
+        let _ = RegCloseKey(h);
+    }
+    out
+}
+
+/// Folders that OneDrive, Dropbox, Google Drive and the like put in Explorer's
+/// tree, with their names there.
+pub fn cloud_roots() -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = reg_keys(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace").iter().filter_map(|id| {
+        let k = format!(r"Software\Classes\CLSID\{id}");
+        let mut on = 0u32;
+        let mut n = 4u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(&k).as_ptr()), w!("System.IsPinnedToNameSpaceTree"), RRF_RT_REG_DWORD, None, Some(&mut on as *mut _ as _), Some(&mut n)) };
+        let path = reg_text(&format!(r"{k}\Instance\InitPropertyBag"), "TargetFolderPath")?;
+        (r.is_ok() && on == 1).then(|| (reg_text(&k, "").unwrap_or_else(|| path.rsplit('\\').next().unwrap_or("").into()), path))
+    }).collect();
+    for k in ["OneDriveConsumer", "OneDriveCommercial", "OneDrive"] {
+        if let Ok(p) = std::env::var(k)
+            && !p.is_empty() && !v.iter().any(|x| x.1.eq_ignore_ascii_case(&p))
+        {
+            v.push((p.rsplit('\\').next().unwrap_or("OneDrive").into(), p));
+        }
+    }
+    v
+}
+
+/// Whether a Linux system is installed, for its place in the tree.
+pub fn has_linux() -> bool {
+    reg_keys(r"Software\Microsoft\Windows\CurrentVersion\Lxss").iter().any(|k| k.starts_with('{'))
+}
+
+/// The firewall's "Network Discovery" group for the network in use.
+pub fn net_visible() -> Result<bool> {
+    use windows::Win32::NetworkManagement::WindowsFirewall::*;
+    unsafe {
+        let p: INetFwPolicy2 = CoCreateInstance(&NetFwPolicy2, None, CLSCTX_ALL)?;
+        Ok(p.get_IsRuleGroupCurrentlyEnabled(&windows_core::BSTR::from("@FirewallAPI.dll,-32752"))?.as_bool())
+    }
+}
+
 // ---------------------------------------------------------------- virtual folders
 
+#[derive(Clone)]
 pub struct VirtualItem {
     pub pidl: Pidl,
     /// Parsing name: a file system path when `is_fs`.
@@ -81,6 +150,8 @@ pub struct VirtualItem {
     pub type_name: String,
     /// Free / total bytes for drives.
     pub space: Option<(u64, u64)>,
+    /// Values of the extra columns asked for.
+    pub props: Vec<(u8, crate::columns::Val)>,
 }
 
 const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac), pid: 12 };
@@ -94,6 +165,17 @@ const PKEY_FREE: PROPERTYKEY = PROPERTYKEY { fmtid: PKEY_CAPACITY.fmtid, pid: 2 
 pub fn list_virtual(pidl: &Pidl) -> Result<(Listing, Vec<VirtualItem>)> {
     let mut l = Listing::default();
     let mut v = Vec::new();
+    each_virtual(pidl, &[], &mut |n, e, i| {
+        l.push(n, e);
+        v.push(i);
+        true
+    })?;
+    Ok((l, v))
+}
+
+/// The same, one at a time as they are found, until `f` returns false.
+/// Finding computers on the network takes half a minute.
+pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, VirtualItem) -> bool) -> Result<()> {
     unsafe {
         let en: IEnumShellItems = pidl.item()?.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
         loop {
@@ -110,23 +192,25 @@ pub fn list_virtual(pidl: &Pidl) -> Result<(Listing, Vec<VirtualItem>)> {
             let folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
             let mut e = Entry { attrs: if folder { ATTR_DIR } else { 0 } | if a.contains(SFGAO_HIDDEN) { ATTR_HIDDEN } else { 0 }, ..Default::default() };
             let mut space = None;
-            let mut type_name = String::new();
+            let (mut type_name, mut props) = (String::new(), vec![]);
             if let Ok(i2) = it.cast::<IShellItem2>() {
                 e.size = i2.GetUInt64(&PKEY_SIZE).unwrap_or(0);
                 if let Ok(t) = i2.GetFileTime(&PKEY_MODIFIED) {
                     e.modified = (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64;
                 }
                 type_name = i2.GetString(&PKEY_TYPE).map(take).unwrap_or_default();
+                props = crate::columns::of_item(&i2, cols, !a.contains(SFGAO_FILESYSTEM));
                 if parse.len() == 3 && parse.ends_with(":\\") {
                     space = i2.GetUInt64(&PKEY_CAPACITY).ok().map(|c| (i2.GetUInt64(&PKEY_FREE).unwrap_or(0), c));
                 }
             }
             let Ok(id) = SHGetIDListFromObject(&it) else { continue };
-            l.push(&name.encode_utf16().collect::<Vec<_>>(), e);
-            v.push(VirtualItem { pidl: Pidl(id), parse, is_fs: a.contains(SFGAO_FILESYSTEM), folder: a.contains(SFGAO_FOLDER), type_name, space });
+            if !f(&name.encode_utf16().collect::<Vec<_>>(), e, VirtualItem { pidl: Pidl(id), parse, is_fs: a.contains(SFGAO_FILESYSTEM), folder: a.contains(SFGAO_FOLDER), type_name, space, props }) {
+                break;
+            }
         }
     }
-    Ok((l, v))
+    Ok(())
 }
 
 // ---------------------------------------------------------------- selections
@@ -237,8 +321,28 @@ pub fn clip_files() -> Option<(Vec<String>, bool)> {
     unsafe {
         let d = OleGetClipboard().ok()?;
         let f = files_of(&d);
-        let fe = FORMATETC { cfFormat: cf_drop_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-        let mut cut = false;
+        let cut = was_cut(&d);
+        (!f.is_empty()).then_some((f, cut))
+    }
+}
+
+/// The names of what a data object holds, also of things that are not files.
+pub fn names_of(d: &IDataObject) -> Vec<String> {
+    unsafe {
+        let Ok(a) = SHCreateShellItemArrayFromDataObject::<_, IShellItemArray>(d) else { return vec![] };
+        (0..a.GetCount().unwrap_or(0)).filter_map(|i| a.GetItemAt(i).ok()?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().map(take)).collect()
+    }
+}
+/// The same for the clipboard, and whether they were cut.
+pub fn clip_names() -> Option<(Vec<String>, bool)> {
+    let d = unsafe { OleGetClipboard() }.ok()?;
+    let v = names_of(&d);
+    (!v.is_empty()).then(|| (v, was_cut(&d)))
+}
+fn was_cut(d: &IDataObject) -> bool {
+    let fe = FORMATETC { cfFormat: cf_drop_effect(), ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let mut cut = false;
+    unsafe {
         if let Ok(mut st) = d.GetData(&fe) {
             let p = GlobalLock(st.u.hGlobal) as *const u32;
             if !p.is_null() {
@@ -247,8 +351,17 @@ pub fn clip_files() -> Option<(Vec<String>, bool)> {
             }
             ReleaseStgMedium(&mut st);
         }
-        (!f.is_empty()).then_some((f, cut))
     }
+    cut
+}
+
+/// An item with the look of its type, though there is no such file.
+pub fn pretend(ext: &str) -> Result<Pidl> {
+    if ext == "\\" {
+        return Pidl::parse(&std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()));
+    }
+    let p = unsafe { SHSimpleIDListFromPath(PCWSTR(wide(&format!("C:\\file{ext}")).as_ptr())) };
+    if p.is_null() { Err(E_FAIL.into()) } else { Ok(Pidl(p)) }
 }
 
 pub fn clip_has_files() -> bool {
@@ -321,6 +434,21 @@ pub fn invoke_verb(hwnd: HWND, p: &[Pidl], verb: &str) -> Result<()> {
     }
 }
 
+/// Take a folder off Home, whether it was pinned or is there from use. Only
+/// Home's own entry can do this: a drive found by its path is the one in This
+/// PC, which offers no more than to pin it.
+pub fn unpin(path: &str) -> Result<()> {
+    let mut entry = None;
+    each_virtual(&Pidl::parse(crate::model::HOME)?, &[], &mut |_, _, v| {
+        if v.folder && v.parse.trim_end_matches('\\').eq_ignore_ascii_case(path.trim_end_matches('\\')) {
+            entry = Some(v.pidl);
+        }
+        entry.is_none()
+    })?;
+    let e = [entry.ok_or_else(|| windows_core::Error::new(E_FAIL, "This folder is not on Home."))?];
+    invoke_verb(HWND::default(), &e, "unpinfromhome").or_else(|_| invoke_verb(HWND::default(), &e, "removefromhome"))
+}
+
 pub fn open(hwnd: HWND, p: &Pidl, dir: Option<&str>) -> Result<()> {
     let d = dir.map(wide);
     let mut i = SHELLEXECUTEINFOW {
@@ -352,6 +480,12 @@ pub enum Op {
     New { dir: String, name: String, file: bool },
     /// Reverse an earlier operation.
     Undo(Vec<Undo>),
+    /// Copy things by name where a zip or a phone is on either side.
+    Take { items: Vec<String>, to: String, cut: bool },
+    /// Unpack a whole zip into the new folder `to`.
+    Unzip { zip: String, to: String },
+    /// Change a zip; `ask` is what will be gone for good.
+    Zip { zip: String, edit: crate::archive::Edit, ask: Vec<String>, made: Vec<String> },
 }
 
 /// How to reverse one completed step.
@@ -677,6 +811,7 @@ pub fn perform(hwnd: Option<HWND>, op: Op) -> OpDone {
                         }
                     }
                 }
+                Op::Take { .. } | Op::Unzip { .. } | Op::Zip { .. } => return Err(E_NOTIMPL.into()),
             }
             f.SetOperationFlags(flags)?;
             let r = f.PerformOperations();

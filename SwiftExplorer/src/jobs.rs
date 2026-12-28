@@ -20,7 +20,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{ITaskbarList3, SHGSI_ICON, SHGSI_LARGEICON, SHGetStockIconInfo, SHSTOCKICONINFO, SIID_FOLDER, TBPF_ERROR, TBPF_NORMAL, TBPF_PAUSED, TaskbarList};
+use windows::Win32::UI::Shell::{ITaskbarList3, TBPF_ERROR, TBPF_NORMAL, TBPF_PAUSED, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{PCWSTR, w};
 
@@ -86,6 +86,9 @@ fn one_card(p: &str) -> Card {
     let mut c = card("", &Side { path: p.into(), size: m.map_or(0, |m| m.size), time: m.map_or(0, |m| m.time), dir: m.is_some_and(|m| m.dir()) }, "");
     if let Some(o) = crate::files::bin_origin(p) {
         c.name = name_of(&o);
+    }
+    if m.is_none() {
+        c.lines[0].clear(); // inside a zip: nothing to measure here
     }
     if let Some((d, _)) = split(p) {
         c.lines[1] = d;
@@ -191,7 +194,7 @@ impl Ui for Asker {
     }
 
     fn confirm(&self, c: &Confirm) -> bool {
-        let what = |v: &[String]| if let [p] = v { if meta(p).is_ok_and(|m| m.dir()) { "this folder and everything in it".to_string() } else { "this file".into() } } else { format!("these {} items", num(v.len() as u64)) };
+        let what = |v: &[String]| if let [p] = v { if meta(p).is_ok_and(|m| m.dir()) { "this folder and everything in it".to_string() } else if crate::archive::looks(p) && meta(p).is_err() { "this item from the zip file".into() } else { "this file".into() } } else { format!("these {} items", num(v.len() as u64)) };
         let cards = |v: &[String]| if let [p] = v { vec![one_card(p)] } else { vec![] };
         let list = |v: &[String]| if v.len() < 2 { String::new() } else { v.iter().take(4).map(|p| crate::files::bin_origin(p).map_or_else(|| name_of(p), |o| name_of(&o))).collect::<Vec<_>>().join(", ") + if v.len() > 4 { "\u{2026}" } else { "" } };
         let d = match c {
@@ -327,9 +330,7 @@ impl Win {
     fn open(look: Look, live: Arc<Live>, rx: Receiver<Event>, dlg: Option<(Dialog, SyncSender<Reply>)>) -> Result<(), Receiver<Event>> {
         unsafe {
             let inst = GetModuleHandleW(None).unwrap_or_default();
-            let mut icon = SHSTOCKICONINFO { cbSize: size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
-            let _ = SHGetStockIconInfo(SIID_FOLDER, SHGSI_ICON | SHGSI_LARGEICON, &mut icon);
-            let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: icon.hIcon, lpszClassName: w!("SwiftJob"), ..Default::default() };
+            let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: crate::shell::app_icon(false), hIconSm: crate::shell::app_icon(true), lpszClassName: w!("SwiftJob"), ..Default::default() };
             RegisterClassExW(&wc);
             let main = HWND(look.owner as _);
             let there = look.owner != 0 && IsWindow(Some(main)).as_bool();
@@ -533,6 +534,12 @@ impl Win {
             None => self.progress(),
         }
         self.g.end();
+        if crate::access::on() {
+            use crate::access::{Role, from_text, publish};
+            let hits: Vec<(R, bool)> = self.hits.iter().map(|h| (h.0, matches!(h.1, H::Button(i) if i == self.focus))).collect();
+            let v = from_text(&self.g.said.borrow(), &hits, Role::Button);
+            publish(self.hwnd, "SwiftExplorer", self.s, v);
+        }
         unsafe {
             let _ = ValidateRect(Some(self.hwnd), None);
         }
@@ -803,6 +810,9 @@ fn tick(h: HWND) {
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(r) = crate::access::message(h, m, wp, lp) {
+        return r;
+    }
     unsafe {
         match m {
             WM_TIMER => {

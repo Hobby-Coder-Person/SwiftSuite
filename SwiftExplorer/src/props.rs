@@ -6,6 +6,7 @@ use crate::gfx::{F, Gfx, R, Theme, r};
 use crate::info::{self, *};
 use crate::menu::{self, Kind, Menu, Row};
 use crate::shell::{self, Image, Op, Pidl, com_init};
+use crate::versions::Version;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -54,6 +55,10 @@ enum Page {
     Compat,
     Security,
     Details,
+    Sharing,
+    Tools,
+    Custom,
+    Versions,
 }
 #[derive(Clone, PartialEq, Debug)]
 enum H {
@@ -75,6 +80,16 @@ enum H {
     OpenTarget,
     Compat(usize),
     Mode,
+    CheckDisk,
+    Optimise,
+    CleanUp,
+    Share,
+    SharedFolders,
+    PickIcon,
+    UsualIcon,
+    Version(usize),
+    /// Open, put back, save beside.
+    With(u8),
     /// Text that right-click copies.
     Text(String),
 }
@@ -82,6 +97,8 @@ enum Todo {
     Menu(Vec<Row>, POINT),
     Close,
     Admin,
+    PickIcon,
+    Share,
 }
 enum Got {
     Basic(Box<Result<(Basic, u32), String>>),
@@ -92,6 +109,9 @@ enum Got {
     Link(Link),
     Compat(Vec<String>),
     Signed(Option<String>),
+    Shares(Vec<String>),
+    Versions(Vec<Version>),
+    Restored(Option<String>),
     Applied { errors: Vec<(bool, String)>, paths: Vec<String>, close: bool },
 }
 
@@ -114,6 +134,9 @@ struct Props {
     details: Option<Result<Vec<Detail>, String>>,
     security: Option<Result<Security, String>>,
     signed: Option<String>,
+    shares: Option<Vec<String>>,
+    versions: Option<Vec<Version>>,
+    version: usize,
     // Changes waiting for OK.
     attrs: HashMap<u32, bool>,
     deep: bool,
@@ -160,7 +183,7 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
     }
     unsafe {
         let inst = GetModuleHandleW(None).unwrap_or_default();
-        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), lpszClassName: w!("SwiftProps"), ..Default::default() };
+        let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc), hInstance: inst.into(), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), hIcon: shell::app_icon(false), hIconSm: shell::app_icon(true), lpszClassName: w!("SwiftProps"), ..Default::default() };
         RegisterClassExW(&wc);
         let name = leaf(&paths[0]);
         let title = if paths.len() == 1 { format!("{name} properties") } else { format!("{name} and {} more: properties", paths.len() - 1) };
@@ -203,10 +226,23 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
         if one && paths[0].len() > 3 {
             pages.push(Page::Details);
         }
+        let local = l.as_bytes().get(1) == Some(&b':');
+        if one && local && paths[0].len() == 3 {
+            pages.push(Page::Tools);
+        }
+        if one && local && std::path::Path::new(&paths[0]).is_dir() {
+            pages.push(Page::Sharing);
+            if paths[0].len() > 3 {
+                pages.push(Page::Custom);
+            }
+        }
+        if one && on_disk {
+            pages.push(Page::Versions);
+        }
         let mut g = like;
         g.scale = s;
         let mut p = Props {
-            hwnd, g, theme, s, paths, pages, cur: 0, hits: vec![], hover: None, scroll: 0.0, icon: None, bmp: None, basic: None, count: Default::default(), counted: false, details: None, security: None, signed: None,
+            hwnd, g, theme, s, paths, pages, cur: 0, hits: vec![], hover: None, scroll: 0.0, icon: None, bmp: None, basic: None, count: Default::default(), counted: false, details: None, security: None, signed: None, shares: None, versions: None, version: 0,
             attrs: HashMap::new(), deep: false, unblock: false, values: HashMap::new(), editing: None, who: 0, changed_who: vec![], link: None, show: 1, compat: vec![], old_compat: vec![], edits: [HWND::default(); 8], shown: [false; 8],
             font: CreateFontW(-(12.5 * s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text")),
             note: String::new(), denied: false, busy: false, tx, rx, cancel: Arc::new(AtomicBool::new(false)), todo: vec![], start, log, painted: false,
@@ -338,6 +374,10 @@ impl Props {
             let q = p.clone();
             self.job(move |say| say(Got::Details(info::details(&q).map_err(|e| e.message().trim().into()))));
         }
+        if has(Page::Sharing) {
+            let q = p.clone();
+            self.job(move |say| say(Got::Shares(info::shares(&q))));
+        }
         let l = p.to_lowercase();
         let online = matches!(&self.basic, Some(Ok((b, _))) if b.attrs & crate::cloud::ATTR_RECALL_ON_DATA != 0);
         if one && !online && [".exe", ".dll", ".sys", ".msi", ".cat", ".cab", ".ocx", ".ps1", ".msix", ".appx"].iter().any(|e| l.ends_with(e)) {
@@ -396,6 +436,14 @@ impl Props {
                 self.link = Some(l);
             }
             Got::Compat(c) => (self.compat, self.old_compat) = (c.clone(), c),
+            Got::Shares(s) => self.shares = Some(s),
+            Got::Versions(v) => (self.versions, self.version) = (Some(v), 0),
+            Got::Restored(e) => {
+                self.busy = false;
+                self.note = e.unwrap_or_default();
+                self.load();
+                self.find_versions();
+            }
             Got::Signed(s) => self.signed = s,
             Got::Applied { errors, paths, close } => {
                 self.busy = false;
@@ -539,9 +587,19 @@ impl Props {
                 Page::Compat => self.compat(),
                 Page::Security => self.security(),
                 Page::Details => self.details(),
+                Page::Sharing => self.sharing(),
+                Page::Tools => self.tools(),
+                Page::Custom => self.custom(),
+                Page::Versions => self.versions(),
             }
             self.foot();
             self.g.end();
+            if crate::access::on() {
+                use crate::access::{Role, from_text, publish};
+                let hits: Vec<(R, bool)> = self.hits.iter().filter(|h| !matches!(h.1, H::Text(_))).map(|h| (h.0, false)).collect();
+                let v = from_text(&self.g.said.borrow(), &hits, Role::Button);
+                publish(self.hwnd, &format!("{} properties", leaf(&self.paths[0])), self.s, v);
+            }
             for id in NAME..=VALUE {
                 if !self.shown[id] {
                     unsafe {
@@ -569,8 +627,8 @@ impl Props {
         let t = self.theme;
         let mut x = 14.0;
         for i in 0..self.pages.len() {
-            let l = match self.pages[i] { Page::General => "General", Page::Shortcut => "Shortcut", Page::Compat => "Compatibility", Page::Security => "Security", Page::Details => "Details" };
-            let w = self.g.measure(l, F::Left) + 22.0;
+            let l = match self.pages[i] { Page::General => "General", Page::Shortcut => "Shortcut", Page::Compat => "Compatibility", Page::Security => "Security", Page::Details => "Details", Page::Sharing => "Sharing", Page::Tools => "Tools", Page::Custom => "Customise", Page::Versions => "Versions" };
+            let w = self.g.measure(l, F::Left) + if self.pages.len() > 5 { 12.0 } else if self.pages.len() > 4 { 16.0 } else { 22.0 };
             let q = r(x, 8.0, w, 30.0);
             if i != self.cur && self.hot(&H::Page(i)) {
                 self.g.round(q, 4.0, t.hover);
@@ -721,6 +779,112 @@ impl Props {
         self.button(r(134.0, y, 170.0, 30.0), l, H::Show, true, false);
         y += 46.0;
         self.button(r(134.0, y, 170.0, 30.0), "Open file location", H::OpenTarget, true, false);
+    }
+
+    fn find_versions(&mut self) {
+        self.versions = None;
+        let q = self.paths[0].clone();
+        self.job(move |say| say(Got::Versions(crate::versions::list(&q))));
+    }
+    fn versions(&mut self) {
+        let (text, sub) = (self.theme.text, self.theme.sub);
+        let v = match &self.versions {
+            None => return self.g.text("Looking for earlier versions…", r(20.0, TOP + 8.0, 300.0, 24.0), F::Left, sub),
+            Some(v) if v.is_empty() => return self.g.text("There are no earlier versions. They come from File History and from restore points.", r(20.0, TOP + 8.0, W - 40.0, 48.0), F::Wrap, sub),
+            Some(v) => v.clone(),
+        };
+        self.g.text("Date modified", r(28.0, TOP + 6.0, 150.0, 22.0), F::SmallLeft, sub);
+        self.g.text("Kept by", r(184.0, TOP + 6.0, 200.0, 22.0), F::SmallLeft, sub);
+        let area = r(14.0, TOP + 30.0, W - 28.0, H - TOP - 190.0);
+        self.g.round(area, 4.0, self.theme.field);
+        self.scroll = self.scroll.clamp(0.0, (v.len() as f32 * 30.0 + 8.0 - area.h).max(0.0));
+        self.g.clip(area);
+        for (i, x) in v.iter().enumerate() {
+            let q = r(area.x + 4.0, area.y + 4.0 + i as f32 * 30.0 - self.scroll, area.w - 8.0, 30.0);
+            if q.bottom() < area.y || q.y > area.bottom() {
+                continue;
+            }
+            if i == self.version {
+                self.g.round(q, 4.0, self.theme.sel);
+            } else if self.hot(&H::Version(i)) {
+                self.g.round(q, 4.0, self.theme.hover);
+            }
+            self.g.text(&format_time(x.modified), r(q.x + 10.0, q.y, 150.0, 30.0), F::Left, text);
+            self.g.text(&x.from, r(184.0, q.y, W - 184.0 - 96.0, 30.0), F::SmallLeft, sub);
+            if !x.dir {
+                self.g.text(&format_bytes(x.size), r(q.right() - 84.0, q.y, 76.0, 30.0), F::SmallRight, sub);
+            }
+            if q.y >= area.y && q.bottom() <= area.bottom() {
+                self.hits.push((q, H::Version(i)));
+            }
+        }
+        self.g.unclip();
+        let y = area.bottom() + 14.0;
+        let (dir, on) = (v.get(self.version).is_some_and(|x| x.dir), !self.busy);
+        self.button(r(14.0, y, 100.0, 30.0), "Open", H::With(0), on, false);
+        self.button(r(122.0, y, 130.0, 30.0), "Save a copy", H::With(2), on, false);
+        self.button(r(260.0, y, 100.0, 30.0), "Restore", H::With(1), on && !dir, false);
+        self.g.text(if dir { "A folder can be opened, or saved beside the present one." } else { "Restoring puts the present file in the Recycle Bin." }, r(14.0, y + 34.0, W - 28.0, 22.0), F::SmallLeft, sub);
+    }
+    fn with_version(&mut self, what: u8) {
+        let Some(v) = self.versions.as_ref().and_then(|v| v.get(self.version)).cloned() else { return };
+        if what == 0 {
+            return self.job(move |say| if let Err(e) = crate::versions::open(&v) {
+                say(Got::Restored(Some(e.message().trim().into())));
+            });
+        }
+        self.busy = true;
+        self.note.clear();
+        let (to, look) = (self.paths[0].clone(), crate::jobs::Look { owner: self.hwnd.0 as isize, theme: self.theme });
+        self.job(move |say| {
+            let d = crate::files::restore(Some(look), v.path, to, what == 2);
+            say(Got::Restored(d.error.filter(|e| e.code().0 as u32 != 0x800704C7).map(|e| e.message().trim().to_string())));
+        });
+    }
+
+    /// A heading, what it means, and a button for each thing on offer.
+    fn offers(&mut self, v: &[(&str, &str, &str, H)]) {
+        let mut y = TOP + 12.0;
+        for (title, text, label, h) in v {
+            self.g.text(title, r(20.0, y, W - 40.0, 24.0), F::Bold, self.theme.text);
+            self.g.text(text, r(20.0, y + 26.0, W - 40.0, 40.0), F::Wrap, self.theme.sub);
+            self.button(r(20.0, y + 70.0, 200.0, 30.0), label, h.clone(), true, false);
+            y += 118.0;
+        }
+    }
+    fn tools(&mut self) {
+        self.offers(&[
+            ("Error checking", "Looks for errors in the drive's file system. Needs an administrator.", "Check now", H::CheckDisk),
+            ("Optimise", "Keeps the drive running efficiently. Opens Windows' own tool.", "Optimise…", H::Optimise),
+            ("Free up space", "Finds temporary files that can go. Opens Windows' own tool.", "Disk Clean-up…", H::CleanUp),
+        ]);
+    }
+    fn sharing(&mut self) {
+        let host = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let s = match &self.shares {
+            None => "Reading…".into(),
+            Some(v) if v.is_empty() => "This folder is not shared.".into(),
+            Some(v) => format!("Shared as {}", v.iter().map(|n| format!(r"\\{host}\{n}")).collect::<Vec<_>>().join(", ")),
+        };
+        let mut v = vec![("On the network", &s[..], "All shared folders…", H::SharedFolders)];
+        if self.paths[0].len() > 3 {
+            v.insert(0, ("Share", "Choose who else on the network can open this folder.", "Share…", H::Share));
+        }
+        self.offers(&v);
+    }
+    fn custom(&mut self) {
+        self.offers(&[("Folder icon", "Pick another icon for this folder. It changes as soon as you choose one.", "Change icon…", H::PickIcon), ("Usual icon", "Put the ordinary folder icon back.", "Restore icon", H::UsualIcon)]);
+    }
+    fn set_icon(&mut self, icon: Option<(String, i32)>) {
+        match info::set_folder_icon(&self.paths[0], icon.as_ref().map(|x| (&x.0[..], x.1))) {
+            Ok(()) => {
+                self.note.clear();
+                self.bmp = None;
+                let (q, px) = (self.paths[0].clone(), (40.0 * self.s) as i32);
+                self.job(move |say| say(Got::Icon(shell::item_from_path(&q).ok().and_then(|i| shell::image(&i, px, false, false)))));
+            }
+            Err(e) => self.note = e.message().trim().into(),
+        }
     }
 
     fn compat(&mut self) {
@@ -929,6 +1093,10 @@ impl Props {
     fn turn_to(&mut self, i: usize) {
         self.commit_value();
         (self.cur, self.scroll) = (i, 0.0);
+        // Asking a file server takes a moment, so not before it is wanted.
+        if self.pages[i] == Page::Versions && self.versions.is_none() {
+            self.find_versions();
+        }
     }
 
     fn click(&mut self, h: H) {
@@ -954,6 +1122,15 @@ impl Props {
             H::Cancel => self.todo.push(Todo::Close),
             H::Admin => self.todo.push(Todo::Admin),
             H::Defaults => info::open_default_apps(),
+            H::CheckDisk => shell::run("cmd.exe", &format!("/k chkdsk {} /scan", &self.paths[0][..2]), "", "runas"),
+            H::Optimise => shell::run("dfrgui.exe", "", "", "open"),
+            H::CleanUp => shell::run("cleanmgr.exe", &format!("/d {}", &self.paths[0][..2]), "", "open"),
+            H::SharedFolders => shell::run("fsmgmt.msc", "", "", "open"),
+            H::Share => self.todo.push(Todo::Share),
+            H::PickIcon => self.todo.push(Todo::PickIcon),
+            H::UsualIcon => self.set_icon(None),
+            H::Version(i) => self.version = i,
+            H::With(k) => self.with_version(k),
             H::Who(i) => self.who = i,
             H::Grid(right, deny) => if let Some(Ok(s)) = &mut self.security
                 && let Some(w) = s.who.get_mut(self.who)
@@ -1164,7 +1341,7 @@ fn run(c: Changes) -> Got {
     Got::Applied { errors, paths, close: c.close }
 }
 
-unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: usize, parent: usize) -> LRESULT {
+unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: usize, parent: usize) -> LRESULT {
     unsafe {
         let k = wp.0 as u16;
         let ours = [VK_RETURN.0, VK_ESCAPE.0, VK_TAB.0];
@@ -1174,6 +1351,15 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: 
                 return LRESULT(0);
             }
             WM_CHAR if matches!(k, 13 | 27 | 9) => return LRESULT(0),
+            WM_GETOBJECT => crate::access::name_box(h, match id {
+                NAME => "Name",
+                TARGET => "Target",
+                ARGS => "Arguments",
+                START => "Start in",
+                COMMENT => "Comment",
+                ACCOUNT => "User or group",
+                _ => "Value",
+            }),
             _ => {}
         }
         DefSubclassProc(h, m, wp, lp)
@@ -1181,6 +1367,9 @@ unsafe extern "system" fn edit_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _: 
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if let Some(r) = crate::access::message(h, m, wp, lp) {
+        return r;
+    }
     let Some(s) = OPEN.with(|o| o.try_borrow().ok().and_then(|o| o.get(&(h.0 as isize)).cloned())) else {
         return unsafe { DefWindowProcW(h, m, wp, lp) };
     };
@@ -1228,6 +1417,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         s.p.borrow_mut().chosen(k);
                     }
                     let _ = InvalidateRect(Some(h), None, false);
+                }
+                Todo::Share => {
+                    let q = s.p.borrow().paths[0].clone();
+                    info::share_wizard(h, &q);
+                    let p = s.p.borrow();
+                    p.job(move |say| say(Got::Shares(info::shares(&q))));
+                }
+                Todo::PickIcon => {
+                    use windows::Win32::UI::Shell::PickIconDlg;
+                    let mut b = [0u16; 1024];
+                    let w: Vec<u16> = r"C:\Windows\System32\imageres.dll".encode_utf16().collect();
+                    b[..w.len()].copy_from_slice(&w);
+                    let mut n = 0;
+                    if PickIconDlg(Some(h), &mut b, Some(&mut n)) != 0 {
+                        let f = String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(0)]);
+                        s.p.borrow_mut().set_icon(Some((f, n)));
+                        let _ = InvalidateRect(Some(h), None, false);
+                    }
                 }
                 Todo::Admin => {
                     // A trailing backslash would swallow the closing quote.
