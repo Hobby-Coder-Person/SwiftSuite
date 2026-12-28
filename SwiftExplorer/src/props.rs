@@ -110,7 +110,8 @@ enum Got {
     Compat(Vec<String>),
     Signed(Option<String>),
     Shares(Vec<String>),
-    Versions(Vec<Version>),
+    /// What was found, whether more is on its way, and why something is missing.
+    Versions(Vec<Version>, bool, Option<String>),
     Restored(Option<String>),
     Applied { errors: Vec<(bool, String)>, paths: Vec<String>, close: bool },
 }
@@ -153,6 +154,9 @@ struct Props {
     shown: [bool; 8],
     font: HFONT,
     note: String,
+    /// In the Recycle Bin, and where it was before.
+    binned: bool,
+    origin: Option<String>,
     denied: bool,
     busy: bool,
     tx: Sender<Got>,
@@ -176,7 +180,8 @@ thread_local! {
 }
 
 /// Show properties for paths. Returns at once.
-pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, log: bool) {
+/// `versions`: with the page of earlier versions in front.
+pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, log: bool, versions: bool) {
     let start = Instant::now();
     if paths.is_empty() {
         return;
@@ -239,13 +244,19 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
         if one && on_disk {
             pages.push(Page::Versions);
         }
+        // Of deleted things there is only what they were and where.
+        let binned = paths[0].to_lowercase().contains(r"\$recycle.bin\");
+        if binned {
+            pages = vec![Page::General];
+        }
+        let origin = if binned && one { crate::files::bin_origin(&paths[0]) } else { None };
         let mut g = like;
         g.scale = s;
         let mut p = Props {
             hwnd, g, theme, s, paths, pages, cur: 0, hits: vec![], hover: None, scroll: 0.0, icon: None, bmp: None, basic: None, count: Default::default(), counted: false, details: None, security: None, signed: None, shares: None, versions: None, version: 0,
             attrs: HashMap::new(), deep: false, unblock: false, values: HashMap::new(), editing: None, who: 0, changed_who: vec![], link: None, show: 1, compat: vec![], old_compat: vec![], edits: [HWND::default(); 8], shown: [false; 8],
             font: CreateFontW(-(12.5 * s).round() as i32, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI Variable Text")),
-            note: String::new(), denied: false, busy: false, tx, rx, cancel: Arc::new(AtomicBool::new(false)), todo: vec![], start, log, painted: false,
+            note: String::new(), binned, origin, denied: false, busy: false, tx, rx, cancel: Arc::new(AtomicBool::new(false)), todo: vec![], start, log, painted: false,
         };
         p.make_edits();
         // One lookup is far quicker than showing an empty window first.
@@ -254,6 +265,9 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
             p.take(Got::Basic(Box::new(b)));
         }
         p.load();
+        if versions && p.pages.last() == Some(&Page::Versions) {
+            p.turn_to(p.pages.len() - 1);
+        }
         OPEN.with(|o| o.borrow_mut().insert(hwnd.0 as isize, Rc::new(Shared { theme, brush, p: RefCell::new(p) })));
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
@@ -264,7 +278,7 @@ pub fn open(owner: Option<HWND>, paths: Vec<String>, like: Gfx, theme: Theme, lo
 pub fn run_alone(paths: Vec<String>, log: bool) -> windows_core::Result<()> {
     com_init();
     ALONE.set(true);
-    open(None, paths, Gfx::new()?, Theme::new(shell::dark_mode(), shell::accent()), log);
+    open(None, paths, Gfx::new()?, Theme::new(shell::dark_mode(), shell::accent()), log, false);
     unsafe {
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -277,6 +291,9 @@ pub fn run_alone(paths: Vec<String>, log: bool) -> windows_core::Result<()> {
 }
 
 fn leaf(p: &str) -> String {
+    if let Some(o) = crate::files::bin_origin(p) {
+        return leaf(&o);
+    }
     if p.starts_with("::") {
         return Pidl::parse(p).ok().and_then(|p| p.name(windows::Win32::UI::Shell::SIGDN_NORMALDISPLAY)).unwrap_or_else(|| p.into());
     }
@@ -422,7 +439,17 @@ impl Props {
             }
             Got::Icon(i) => (self.icon, self.bmp) = (i, None),
             Got::Count(c, done) => (self.count, self.counted) = (c, done),
-            Got::Details(d) => self.details = Some(d),
+            Got::Details(d) => {
+                // The rows can differ from before, so changes follow their property.
+                let old = std::mem::replace(&mut self.details, Some(d));
+                if let (Some(Ok(old)), Some(Ok(new))) = (&old, &self.details) {
+                    let at = |i: usize| old.get(i).and_then(|o| new.iter().position(|n| n.key.is_some() && n.key == o.key && n.editable));
+                    self.values = std::mem::take(&mut self.values).into_iter().filter_map(|(i, v)| Some((at(i)?, v))).collect();
+                    self.editing = self.editing.and_then(at);
+                } else {
+                    (self.editing, self.values) = (None, HashMap::new());
+                }
+            }
             Got::Security(s) => {
                 self.security = Some(s);
                 self.changed_who.clear();
@@ -437,7 +464,15 @@ impl Props {
             }
             Got::Compat(c) => (self.compat, self.old_compat) = (c.clone(), c),
             Got::Shares(s) => self.shares = Some(s),
-            Got::Versions(v) => (self.versions, self.version) = (Some(v), 0),
+            Got::Versions(v, more, why) => {
+                // The one picked stays picked when others arrive.
+                let had = self.versions.take().and_then(|o| o.into_iter().nth(self.version));
+                self.version = had.and_then(|h| v.iter().position(|x| *x == h)).unwrap_or(0);
+                self.versions = (!more || !v.is_empty()).then_some(v);
+                if let Some(w) = why {
+                    self.note = w;
+                }
+            }
             Got::Restored(e) => {
                 self.busy = false;
                 self.note = e.unwrap_or_default();
@@ -682,8 +717,8 @@ impl Props {
         let (b, mixed) = b;
         let many = self.paths.len() > 1;
         let system = self.paths[0].starts_with("::");
-        if many || system {
-            let s = if system { leaf(&self.paths[0]) } else if self.counted { inside(self.count.files, self.count.folders) } else { format!("{} items", num(self.paths.len() as u64)) };
+        if many || system || self.binned {
+            let s = if system || !many { leaf(&self.paths[0]) } else if self.counted { inside(self.count.files, self.count.folders) } else { format!("{} items", num(self.paths.len() as u64)) };
             self.g.text(&s, r(134.0, y + 8.0, W - 150.0, 24.0), F::Bold, self.theme.text);
         } else {
             self.edit(NAME, r(134.0, y + 5.0, W - 154.0, 30.0));
@@ -709,7 +744,7 @@ impl Props {
         if system {
             return;
         }
-        if !b.opens_with.is_empty() {
+        if !b.opens_with.is_empty() && !self.binned {
             let w = self.g.measure(&b.opens_with, F::Left).min(200.0);
             let y0 = y;
             self.row(&mut y, "Opens with", &b.opens_with);
@@ -718,7 +753,12 @@ impl Props {
         self.rule(&mut y);
         let dir = shell::split(&self.paths[0]).map_or(String::new(), |x| x.0);
         let same = self.paths.iter().all(|p| shell::split(p).is_some_and(|x| x.0 == dir));
-        self.row(&mut y, "Location", if same { &dir } else { "Various folders" });
+        if self.binned {
+            let from = self.origin.as_ref().and_then(|o| shell::split(o)).map_or(String::new(), |x| x.0);
+            self.row(&mut y, "Origin", if many { "Various folders" } else { &from });
+        } else {
+            self.row(&mut y, "Location", if same { &dir } else { "Various folders" });
+        }
         let c = self.count;
         let sum = b.dir || many;
         let (size, disk) = if sum { (c.bytes, c.disk) } else { (b.size, b.disk) };
@@ -737,8 +777,12 @@ impl Props {
         if !many {
             self.rule(&mut y);
             self.row(&mut y, "Created", &format_time(b.created));
-            self.row(&mut y, "Modified", &format_time(b.modified));
-            self.row(&mut y, "Accessed", &format_time(b.accessed));
+            if self.binned {
+                self.row(&mut y, "Deleted", &format_time(crate::files::bin_time(&self.paths[0]).unwrap_or(0)));
+            } else {
+                self.row(&mut y, "Modified", &format_time(b.modified));
+                self.row(&mut y, "Accessed", &format_time(b.accessed));
+            }
         }
         self.rule(&mut y);
         self.g.text("Attributes", r(20.0, y, 110.0, 24.0), F::Left, self.theme.sub);
@@ -749,7 +793,7 @@ impl Props {
                 None => Some((b.attrs & bit != 0) != not),
             };
             let (x, yy) = if i < 2 { (134.0 + i as f32 * 120.0, y) } else { (134.0, y + (i - 1) as f32 * 25.0) };
-            self.check(x, yy, l, on, true, H::Check(i));
+            self.check(x, yy, l, on, !self.binned, H::Check(i));
         }
         y += 100.0;
         if b.dir && !self.attrs.is_empty() {
@@ -757,7 +801,7 @@ impl Props {
             self.check(134.0, y, "Change everything inside as well", Some(d), true, H::Deep);
             y += 25.0;
         }
-        if b.blocked {
+        if b.blocked && !self.binned {
             let u = self.unblock;
             self.g.text("Security", r(20.0, y, 110.0, 24.0), F::Left, self.theme.sub);
             self.check(134.0, y, "Unblock (it came from the internet)", Some(u), true, H::Unblock);
@@ -784,13 +828,26 @@ impl Props {
     fn find_versions(&mut self) {
         self.versions = None;
         let q = self.paths[0].clone();
-        self.job(move |say| say(Got::Versions(crate::versions::list(&q))));
+        self.job(move |say| {
+            let here = crate::versions::list(&q);
+            let cloud = crate::cloud::in_sync_root(&q) && !std::path::Path::new(&q).is_dir();
+            say(Got::Versions(here.clone(), cloud, None));
+            if cloud {
+                let (v, why) = match crate::versions::with_cloud(&q, here.clone()) {
+                    Ok(v) => (v, None),
+                    // Without SwiftDrive there is nobody to ask, which is no fault.
+                    Err(e) if e.starts_with("SwiftDrive is not running") => (here, None),
+                    Err(e) => (here, Some(format!("OneDrive's versions could not be read: {e}"))),
+                };
+                say(Got::Versions(v, false, why));
+            }
+        });
     }
     fn versions(&mut self) {
         let (text, sub) = (self.theme.text, self.theme.sub);
         let v = match &self.versions {
             None => return self.g.text("Looking for earlier versions…", r(20.0, TOP + 8.0, 300.0, 24.0), F::Left, sub),
-            Some(v) if v.is_empty() => return self.g.text("There are no earlier versions. They come from File History and from restore points.", r(20.0, TOP + 8.0, W - 40.0, 48.0), F::Wrap, sub),
+            Some(v) if v.is_empty() => return self.g.text("There are no earlier versions. They come from File History, restore points and OneDrive.", r(20.0, TOP + 8.0, W - 40.0, 48.0), F::Wrap, sub),
             Some(v) => v.clone(),
         };
         self.g.text("Date modified", r(28.0, TOP + 6.0, 150.0, 22.0), F::SmallLeft, sub);
@@ -821,10 +878,12 @@ impl Props {
         self.g.unclip();
         let y = area.bottom() + 14.0;
         let (dir, on) = (v.get(self.version).is_some_and(|x| x.dir), !self.busy);
+        let cloud = v.get(self.version).is_some_and(|x| x.cloud.is_some());
         self.button(r(14.0, y, 100.0, 30.0), "Open", H::With(0), on, false);
         self.button(r(122.0, y, 130.0, 30.0), "Save a copy", H::With(2), on, false);
         self.button(r(260.0, y, 100.0, 30.0), "Restore", H::With(1), on && !dir, false);
-        self.g.text(if dir { "A folder can be opened, or saved beside the present one." } else { "Restoring puts the present file in the Recycle Bin." }, r(14.0, y + 34.0, W - 28.0, 22.0), F::SmallLeft, sub);
+        // The result of the last action goes in the same place.
+        self.g.text(if !self.note.is_empty() { "" } else if dir { "A folder can be opened, or saved beside the present one." } else if cloud { "Restoring keeps the present file as a version in OneDrive." } else { "Restoring puts the present file in the Recycle Bin." }, r(14.0, y + 34.0, W - 28.0, 22.0), F::SmallLeft, sub);
     }
     fn with_version(&mut self, what: u8) {
         let Some(v) = self.versions.as_ref().and_then(|v| v.get(self.version)).cloned() else { return };
@@ -837,7 +896,15 @@ impl Props {
         self.note.clear();
         let (to, look) = (self.paths[0].clone(), crate::jobs::Look { owner: self.hwnd.0 as isize, theme: self.theme });
         self.job(move |say| {
-            let d = crate::files::restore(Some(look), v.path, to, what == 2);
+            // The service keeps the present one as a version too, so nothing is lost.
+            if let (Some(id), 1) = (&v.cloud, what) {
+                return say(Got::Restored(Some(crate::drive::put_back(&to, id).err().unwrap_or("OneDrive has put it back. The file here follows in a moment.".into()))));
+            }
+            let from = match crate::versions::local(&v) {
+                Ok(p) => p,
+                Err(e) => return say(Got::Restored(Some(e.message().trim().into()))),
+            };
+            let d = crate::files::restore(Some(look), from, to, what == 2);
             say(Got::Restored(d.error.filter(|e| e.code().0 as u32 != 0x800704C7).map(|e| e.message().trim().to_string())));
         });
     }
@@ -1009,7 +1076,14 @@ impl Props {
     // ------------------------------------------------------------ changes
 
     fn new_name(&self) -> Option<String> {
-        let n = self.get_text(NAME).trim().trim_end_matches('.').to_string();
+        if self.binned {
+            return None;
+        }
+        let n = self.get_text(NAME);
+        if self.paths.first().is_some_and(|p| leaf(p) == n) {
+            return None; // names may begin with a space
+        }
+        let n = n.trim_matches(' ').trim_end_matches(['.', ' ']).to_string();
         (self.paths.len() == 1 && self.paths[0].len() > 3 && !self.paths[0].starts_with("::") && matches!(self.basic, Some(Ok(_))) && !n.is_empty() && n != leaf(&self.paths[0])).then_some(n)
     }
     fn new_label(&self) -> Option<String> {
@@ -1030,7 +1104,8 @@ impl Props {
         let Some(i) = self.editing.take() else { return };
         let v = self.get_text(VALUE);
         if let Some(Ok(d)) = &self.details {
-            if d[i].value == v { self.values.remove(&i) } else { self.values.insert(i, v) };
+            let Some(old) = d.get(i) else { return };
+            if old.value == v { self.values.remove(&i) } else { self.values.insert(i, v) };
         }
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
@@ -1058,7 +1133,7 @@ impl Props {
             *if *on { &mut attrs.0 } else { &mut attrs.1 } |= bit;
         }
         let values = match &self.details {
-            Some(Ok(d)) => self.values.iter().filter_map(|(i, v)| Some((d[*i].key?, v.clone()))).collect(),
+            Some(Ok(d)) => self.values.iter().filter_map(|(i, v)| Some((d.get(*i)?.key?, v.clone()))).collect(),
             _ => vec![],
         };
         let who = match &self.security {

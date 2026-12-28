@@ -26,6 +26,9 @@ pub enum CloudState {
     Pending,
     /// The provider was told to skip this file.
     Excluded,
+    /// On its way, and refused or failed: known only from the provider itself.
+    Syncing,
+    Error,
 }
 
 impl CloudState {
@@ -37,6 +40,8 @@ impl CloudState {
             CloudState::OnlineOnly => "Available when online",
             CloudState::Pending => "Sync pending",
             CloudState::Excluded => "Excluded from sync",
+            CloudState::Syncing => "Syncing",
+            CloudState::Error => "Can't be synced",
         }
     }
 }

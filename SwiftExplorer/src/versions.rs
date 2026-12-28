@@ -5,7 +5,7 @@ use crate::files::{self, long, meta};
 use crate::shell::{self, join, split};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::FileSystem::*;
-use windows_core::{PCWSTR, Result, w};
+use windows_core::{Error, PCWSTR, Result, w};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Version {
@@ -15,9 +15,19 @@ pub struct Version {
     pub size: u64,
     pub dir: bool,
     pub from: String,
+    /// Kept by OneDrive under this name; `path` is then the file itself.
+    pub cloud: Option<String>,
 }
 
-/// Every version that differs from the item as it is now, newest first.
+/// `local` together with the versions OneDrive keeps, which can take a while.
+pub fn with_cloud(path: &str, mut local: Vec<Version>) -> std::result::Result<Vec<Version>, String> {
+    let c = crate::drive::versions(path)?;
+    local.extend(c.into_iter().map(|(id, modified, size)| Version { path: path.into(), modified, size, dir: false, from: "OneDrive".into(), cloud: Some(id) }));
+    local.sort_by_key(|x| std::cmp::Reverse(x.modified));
+    Ok(local)
+}
+
+/// Every version on this PC that differs from the item as it is now, newest first.
 pub fn list(path: &str) -> Vec<Version> {
     let mut v = vec![];
     if let Some((root, rest)) = share_of(path) {
@@ -46,7 +56,7 @@ pub fn list(path: &str) -> Vec<Version> {
 }
 fn add(v: &mut Vec<Version>, path: String, from: String) {
     if let Ok(m) = meta(&path) {
-        v.push(Version { path, modified: m.time, size: m.size, dir: m.dir(), from });
+        v.push(Version { path, modified: m.time, size: m.size, dir: m.dir(), from, cloud: None });
     }
 }
 fn tidy(mut v: Vec<Version>, now: Option<(i64, u64)>) -> Vec<Version> {
@@ -101,6 +111,11 @@ fn token_time(t: &str) -> Option<i64> {
     let n: Vec<u16> = t.strip_prefix("@GMT-")?.split(['.', '-']).map(|x| x.parse().ok()).collect::<Option<_>>()?;
     utc(&n)
 }
+/// "2026-12-28T07:28:06.038Z"
+pub fn iso_time(t: &str) -> Option<i64> {
+    let t = t.trim_end_matches('Z').split('.').next()?;
+    utc(&t.split(['-', 'T', ':']).map(|x| x.parse().ok()).collect::<Option<Vec<u16>>>()?)
+}
 fn utc(n: &[u16]) -> Option<i64> {
     let [y, mo, d, h, mi, s] = n[..] else { return None };
     let t = SYSTEMTIME { wYear: y, wMonth: mo, wDay: d, wHour: h, wMinute: mi, wSecond: s, ..Default::default() };
@@ -130,6 +145,14 @@ fn history(root: &str, path: &str, v: &mut Vec<Version>) {
     }
 }
 
+/// A file that holds this version. One in the cloud is downloaded first.
+pub fn local(v: &Version) -> Result<String> {
+    match &v.cloud {
+        Some(id) => crate::drive::fetch(&v.path, id).map_err(|e| Error::new(E_FAIL, e)),
+        None => Ok(v.path.clone()),
+    }
+}
+
 /// Look at a version without risk to it: files are opened from a copy.
 pub fn open(v: &Version) -> Result<()> {
     if v.dir {
@@ -139,7 +162,8 @@ pub fn open(v: &Version) -> Result<()> {
     }
     let dir = files::temp_dir("Versions")?;
     let to = join(&dir, &split(&v.path).unwrap_or_default().1);
-    unsafe { CopyFileExW(PCWSTR(extended(&v.path).as_ptr()), PCWSTR(extended(&to).as_ptr()), None, None, None, Default::default()) }?;
+    let from = local(v)?;
+    unsafe { CopyFileExW(PCWSTR(extended(&from).as_ptr()), PCWSTR(extended(&to).as_ptr()), None, None, None, Default::default()) }?;
     unsafe { SetFileAttributesW(PCWSTR(extended(&to).as_ptr()), FILE_ATTRIBUTE_READONLY) }?;
     shell::run(&to, "", "", "open");
     Ok(())
@@ -159,6 +183,8 @@ mod tests {
         assert_eq!(token_time("@GMT-1601.01.01-00.00.01"), Some(10_000_000));
         assert_eq!(token_time("@GMT-2026.13.01-00.00.01"), None);
         assert_eq!(token_time("nonsense"), None);
+        assert_eq!(iso_time("1601-01-01T00:00:01.250Z"), Some(10_000_000));
+        assert_eq!(iso_time("soon"), None);
     }
     #[test]
     fn file_history_names() {
@@ -176,7 +202,7 @@ mod tests {
     }
     #[test]
     fn repeats_are_dropped() {
-        let v = |m, s, dir| Version { path: format!("{m}{s}"), modified: m, size: s, dir, from: String::new() };
+        let v = |m, s, dir| Version { path: format!("{m}{s}"), modified: m, size: s, dir, from: String::new(), cloud: None };
         let t = tidy(vec![v(1, 1, false), v(3, 1, false), v(1, 1, false), v(5, 5, false)], Some((5, 5)));
         assert_eq!(t.iter().map(|x| x.modified).collect::<Vec<_>>(), [3, 1]);
         assert_eq!(tidy(vec![v(1, 0, true), v(1, 0, true)], None).len(), 2);

@@ -345,6 +345,9 @@ impl Open<'_> {
                     continue;
                 }
                 Kind::Note => {
+                    if !x.glyph.is_empty() {
+                        g.text(x.glyph, r(q.x + 5.0, q.y + (q.h - 24.0) / 2.0, 24.0, 24.0), F::Icon, t.sub);
+                    }
                     g.text(&x.label, r(q.x + 37.0, q.y, q.w - 40.0, q.h), F::SmallLeft, t.sub);
                     continue;
                 }
@@ -403,6 +406,23 @@ impl Open<'_> {
         while let Some(rep) = self.m.host.as_ref().and_then(|h| h.rx.try_recv().ok()) {
             any = true;
             let rows = &mut self.m.rows;
+            // Of a menu of templates only those are wanted.
+            if self.m.kind == "new" {
+                match rep {
+                    Reply::New(mut v) => {
+                        let mut seen: std::collections::HashSet<String> = rows.iter().map(|x| x.label.to_lowercase()).collect();
+                        v.retain(|x| matches!(x.kind, Kind::Sep) || seen.insert(x.label.to_lowercase()));
+                        rows.retain(|x| !matches!(x.kind, Kind::Note));
+                        rows.extend(v);
+                        self.ext_at = rows.len();
+                    }
+                    Reply::Done => rows.retain(|x| !matches!(x.kind, Kind::Note)),
+                    _ => continue,
+                }
+                self.keep = 0;
+                tidy(&mut self.m.rows, 0);
+                continue;
+            }
             let slot = |rows: &mut Vec<Row>, s: Slot, v: Vec<Row>| {
                 if let Some(Kind::Sub(have)) = rows.iter_mut().find(|x| x.slot == Some(s)).map(|x| &mut x.kind) {
                     have.retain(|x| !matches!(x.kind, Kind::Note));
@@ -607,6 +627,11 @@ pub fn show(owner: HWND, m: &mut Menu, pt: POINT, like: Gfx, t: Theme, log: bool
     }
     let mut told = !log || o.m.host.is_none();
     let timer = 77;
+    // Windows reports a pointer at rest too, when a menu opens under it.
+    let mut rest = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut rest);
+    }
     let out = loop {
         o.take_replies();
         if !told && o.keep == 0 {
@@ -654,6 +679,9 @@ pub fn show(owner: HWND, m: &mut Menu, pt: POINT, like: Gfx, t: Theme, log: bool
                     unsafe {
                         let _ = ClientToScreen(msg.hwnd, &mut p);
                     }
+                }
+                if msg.message == WM_MOUSEMOVE && std::mem::replace(&mut rest, p) == p {
+                    continue;
                 }
                 let hit = o.hit(p);
                 match (msg.message, hit) {

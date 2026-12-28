@@ -1,0 +1,4 @@
+# The C runtime goes into the program: a fresh Windows does not have it, and
+# without it a file manager that opens every folder would not start.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

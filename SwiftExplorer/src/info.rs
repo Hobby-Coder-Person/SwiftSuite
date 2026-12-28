@@ -255,6 +255,14 @@ pub fn set_label(drive: &str, label: &str) -> Result<()> {
     unsafe { SetVolumeLabelW(PCWSTR(wide(drive).as_ptr()), PCWSTR(wide(label).as_ptr())) }
 }
 
+/// The same with administrator rights, which drives inside the computer need.
+/// Windows asks the user. An error of nothing in particular means they said no.
+pub fn set_label_as_admin(drive: &str, label: &str) -> Result<()> {
+    let exe = std::env::current_exe().map_err(fail)?;
+    // The space keeps an empty name an argument, and a quote cannot be in one.
+    crate::files::run_admin(&exe.to_string_lossy(), &format!("--label {} \"{label} \"", &drive[..2])).map_or(Err(E_ABORT.into()), |c| windows_core::HRESULT(c as i32).ok())
+}
+
 // ---------------------------------------------------------------- shortcuts
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -391,6 +399,31 @@ pub fn details(path: &str) -> Result<Vec<Detail>> {
     }
     if out.last().is_some_and(|l| l.key.is_none()) {
         out.pop();
+    }
+    Ok(out)
+}
+
+/// The properties Windows finds worth showing beside a file of its kind,
+/// without those that every file has. `fast` never opens the file.
+pub fn facts(path: &str, fast: bool) -> Result<Vec<(String, String)>> {
+    const SHOWN: [&str; 9] = ["System.Size", "System.DateModified", "System.DateCreated", "System.DateAccessed", "System.ItemTypeText", "System.ItemNameDisplay", "System.FileAttributes", "System.OfflineAvailability", "System.SharedWith"];
+    let mut out = vec![];
+    unsafe {
+        let i: IShellItem2 = shell::item_from_path(path)?.cast()?;
+        let list: IPropertyDescriptionList = i.GetPropertyDescriptionList(&crate::columns::key_of("System.PropList.PreviewDetails").ok_or(E_FAIL)?)?;
+        let store: IPropertyStore = i.GetPropertyStore(if fast { GPS_FASTPROPERTIESONLY } else { GPS_DEFAULT })?;
+        for n in 0..list.GetCount()? {
+            let d: IPropertyDescription = list.GetAt(n)?;
+            let mut key = PROPERTYKEY::default();
+            if d.GetPropertyKey(&mut key).is_err() || d.GetCanonicalName().is_ok_and(|p| SHOWN.contains(&p.to_string().unwrap_or_default().as_str())) {
+                continue;
+            }
+            let value = store.GetValue(&key).map(|v| crate::columns::show(&key, &v)).unwrap_or_default();
+            let name = d.GetDisplayName().map(take).unwrap_or_default();
+            if !value.trim().is_empty() && !name.is_empty() {
+                out.push((name, value));
+            }
+        }
     }
     Ok(out)
 }
@@ -635,6 +668,7 @@ pub fn find_account(name: &str) -> Result<Who> {
 }
 
 /// Set exactly these rights for the given accounts; others are left alone.
+/// An account with no rights at all is taken off, also for what is inside.
 pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
     let dir = basic(path)?.dir;
     let (_sd, acl, _) = acl_of(path)?;
@@ -644,18 +678,30 @@ pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
     }
     // Take out what these accounts have now. (Windows' own "revoke" leaves
     // denials behind.) `acl` is our private copy.
+    // What an entry applied to stays as it was: this folder only, or all inside.
+    let mut reach: std::collections::HashMap<(Vec<u8>, u8), u8> = Default::default();
     unsafe {
         for i in (0..(*acl).AceCount as u32).rev() {
             let mut p = std::ptr::null_mut();
             GetAce(acl, i, &mut p)?;
             let h = &*(p as *const ACE_HEADER);
-            if h.AceType > 1 || h.AceFlags & 0x18 != 0 {
-                continue; // inherited, or only for items inside
+            if h.AceType > 1 || h.AceFlags & 0x10 != 0 {
+                continue; // inherited
             }
             let sid = sid_bytes(PSID(&(*(p as *const ACCESS_ALLOWED_ACE)).SidStart as *const _ as _));
-            if who.iter().any(|w| w.sid == sid) {
-                DeleteAce(acl, i)?;
+            let Some(w) = who.iter().find(|w| w.sid == sid) else { continue };
+            if h.AceFlags & 0x8 != 0 {
+                // Only for items inside: not shown, so left alone, unless the account goes.
+                if w.allow | w.deny == 0 {
+                    DeleteAce(acl, i)?;
+                }
+                continue;
             }
+            let (kind, f) = (h.AceType, h.AceFlags & 0x7);
+            if reach.insert((sid, kind), f).is_some_and(|x| x != f) {
+                return Err(windows_core::Error::new(E_FAIL, "this account has separate entries for the folder and for what is inside; change them in Windows' own advanced security window"));
+            }
+            DeleteAce(acl, i)?;
         }
     }
     let mut made: Vec<*mut ACL> = vec![];
@@ -663,11 +709,15 @@ pub fn set_security(path: &str, who: &[Who]) -> Result<()> {
     let mut run = || -> Result<()> {
         unsafe {
             for w in who {
-                for (mode, mask) in [(GRANT_ACCESS, w.allow), (DENY_ACCESS, w.deny)] {
+                for (kind, mode, mask) in [(0, GRANT_ACCESS, w.allow), (1, DENY_ACCESS, w.deny)] {
                     if mask == 0 {
                         continue;
                     }
-                    let mut e = EXPLICIT_ACCESS_W { grfAccessPermissions: mask, grfAccessMode: mode, grfInheritance: if dir { SUB_CONTAINERS_AND_OBJECTS_INHERIT } else { NO_INHERITANCE }, Trustee: TRUSTEE_W::default() };
+                    let mut e = EXPLICIT_ACCESS_W { grfAccessPermissions: mask, grfAccessMode: mode, grfInheritance: match reach.get(&(w.sid.clone(), kind)) {
+                        Some(f) => ACE_FLAGS(*f as u32),
+                        None if dir => SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+                        None => NO_INHERITANCE,
+                    }, Trustee: TRUSTEE_W::default() };
                     e.Trustee.TrusteeForm = TRUSTEE_IS_SID;
                     e.Trustee.ptstrName = PWSTR(w.sid.as_ptr() as _);
                     let mut next = std::ptr::null_mut();
@@ -767,6 +817,24 @@ pub fn zip(paths: &[String]) -> Result<String> {
         let _ = std::fs::remove_file(&out); // our own unfinished file
     }
     r.map(|_| out)
+}
+
+/// Pack into a .7z or .tar with Windows' own tar.
+pub fn pack(paths: &[String], ext: &str) -> Result<String> {
+    use std::os::windows::process::CommandExt;
+    let bad = || windows_core::Error::from(E_INVALIDARG);
+    let (dir, first) = shell::split(paths.first().ok_or_else(bad)?).ok_or_else(bad)?;
+    let stem = if std::path::Path::new(&paths[0]).is_dir() { first.as_str() } else { first.rfind('.').filter(|&p| p > 0).map_or(first.as_str(), |p| &first[..p]) };
+    let out = shell::free_name(&dir, stem, ext);
+    let exe = format!("{}\\System32\\tar.exe", std::env::var("SystemRoot").unwrap_or("C:\\Windows".into()));
+    // A name may look like an option or a list of names.
+    let names = paths.iter().filter_map(|p| shell::split(p)).map(|x| if x.1.starts_with(['-', '@']) { format!("./{}", x.1) } else { x.1 });
+    let r = std::process::Command::new(exe).args(["-a", "-c", "-f", &out]).args(names).current_dir(&dir).creation_flags(0x0800_0000).output().map_err(fail)?;
+    if !r.status.success() {
+        let _ = std::fs::remove_file(&out); // our own unfinished file
+        return Err(fail(String::from_utf8_lossy(&r.stderr).trim().to_string()));
+    }
+    Ok(out)
 }
 
 fn write_zip(out: &str, paths: &[String]) -> Result<()> {
@@ -908,6 +976,25 @@ mod tests {
         (g.allow, g.deny) = (0, 0);
         set_security(&f, &[g]).unwrap();
         assert_eq!(security(&f).unwrap().who, before.who);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// Entries for what is inside go with the account, and otherwise keep their reach.
+    #[test]
+    fn permissions_for_what_is_inside() {
+        let d = dir("si");
+        let ic = |a: &[&str]| String::from_utf8_lossy(&std::process::Command::new("icacls").arg(&d).args(a).output().unwrap().stdout).to_string();
+        let g = |v: &Security| v.who.iter().find(|w| w.sid == find_account("Guest").unwrap().sid).cloned();
+        ic(&["/grant", "Guest:(R)"]);
+        ic(&["/grant", "Guest:(OI)(CI)(IO)(F)"]);
+        let mut w = g(&security(&d).unwrap()).unwrap();
+        w.allow |= 0x2;
+        set_security(&d, &[w.clone()]).unwrap();
+        let now = ic(&[]);
+        assert!(now.contains("(OI)(CI)(IO)(F)") && now.matches("Guest:").count() == 2, "{now}");
+        assert!(!now.lines().any(|l| l.contains("Guest:(OI)(CI)(") && !l.contains("(IO)")), "{now}");
+        (w.allow, w.deny) = (0, 0);
+        set_security(&d, &[w]).unwrap();
+        assert!(!ic(&[]).contains("Guest:"), "{}", ic(&[]));
         std::fs::remove_dir_all(d).unwrap();
     }
     #[test]

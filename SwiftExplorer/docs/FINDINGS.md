@@ -18,6 +18,29 @@ Source: Ghidra decompilation of `ExplorerFrame.dll`, `shell32.dll` and
 An online-only folder can have exactly the same attributes and reparse tag as an
 available one. That is why `cloud::needs_shell` exists.
 
+## Sync status and SwiftDrive
+
+Seen in `MicrosoftWindows.Client.FileExp` (`FileExplorerExtensions.dll`), `Windows.FileExplorer.Common.dll`
+and `windows.storage.dll`: the sync button is not part of `explorer.exe`. A provider hands over one object
+(`IStorageProviderStatusUISource`) with fixed parts, and Explorer draws them.
+
+| Part of Explorer's flyout | Here |
+|---|---|
+| State, label and icon | First line of the OneDrive menu, the button's picture, the tree |
+| Sync status command | "Can't be synced", "Delete them from OneDrive too", "Bring the deleted items back" |
+| Storage used and total | `drive` request |
+| More information | Files sent and left, time left |
+| Primary and secondary commands | View online, sync now, pause, recycle bin, open SwiftDrive |
+
+- An item's Status comes from attributes, which know neither errors nor progress. Explorer has the
+  provider's own properties for those; here they come from SwiftDrive (`problems`, `moves`) and
+  also mark the folders above.
+- Explorer needs a signed package before it shows thumbnails of online-only files. Asking
+  SwiftDrive (`thumb`) does not, and leaves the file online-only (attributes checked before and after).
+- Requests go over a pipe on worker threads: once a second with a synced folder on screen, else
+  every ten seconds. A SwiftDrive that does not know a request answers `unknown request`; that
+  part is then left out.
+
 ## Fast index
 
 `mft.rs` reads the NTFS master file table directly, written from the public
@@ -142,8 +165,70 @@ the same text on its command line, which limits it to about 32,000 characters.
 - Ending a process normally after `Windows.Data.Pdf` was used can hang, so the
   program saves its settings and then ends itself.
 
+## Taking Explorer's place
+
+Tried on build 26300. All of it is under `HKCU\Software\Classes`.
+
+- `Folder\shell\open` and `explore`, with a plain command and an empty
+  `DelegateExecute`, catch folders, drives, This PC, Network, the Recycle Bin,
+  libraries, `\\server\share`, `file:` links, `start .` and Shell.Application.
+  Open and Save windows still move about in place. `CompressedFolder` and
+  `ArchiveFolder` catch archives, `CLSID\{52205fd8-…}\shell\opennewwindow`
+  Win+E, the taskbar button and `explorer.exe` with nothing after it.
+- `explorer.exe <path>`, `/select,` and `/root,` never ask the registry. The
+  started process hands over to `explorer.exe /factory,{75dff2b7-…}` and is gone
+  before a window exists, so the only one who knows the place is that window.
+  The helper makes it see-through on creation, asks it, and closes it. What was
+  to be selected is selected by the time the window can be asked.
+- `SHOpenFolderAndSelectItems` ("Show in folder") is in windows.storage.dll and
+  uses shell32's `SHOpenOrGetFolderView`: `IShellWindows::FindWindowSW` with
+  `SWC_BROWSER`; if nothing is found, ShellExecuteEx on the folder, and another
+  look **only when a window is registered**, for at most 20 s, then E_ABORT. So
+  the place must be known at `Register`: `RegisterPending` first. From the window
+  it takes `Document`, asks that for the service `IFolderView` as `IShellView`,
+  and calls `SelectItem`.
+- Downloads, Desktop, Documents and the like have two item IDs that Windows does
+  not see as equal: a short one (`SHParseDisplayName`, `shell:Downloads`) and the
+  long one from the desktop down (`IShellFolder::ParseDisplayName`, which Chrome
+  uses). `FindWindowSW` compares them as they are. Explorer registers a window
+  under the ID it was opened with. A command line cannot get that: `%I` is a
+  heap address cut to 32 bits on 64-bit Windows. So a new window is registered
+  under both for 21 s, and after that under the long one, as Explorer does for a
+  path. Test with real programs' way of asking, not only with one's own.
+- An `explorer.exe` restart empties the list; windows register again on
+  `TaskbarCreated`.
+- A program run as administrator would start our window with its rights. Explorer
+  does not, so such a call goes to the helper, which has the ordinary ones.
+- A fresh Windows has no VCRUNTIME140.dll: the C runtime is linked in
+  (`.cargo/config.toml`).
+
 ## Administrator steps
 
 - The elevated copy reports how to undo its work through a pipe that the asker
   made. It opens the pipe with `SECURITY_IDENTIFICATION`, so a listener cannot
   borrow its rights, and only the answer from that very process is believed.
+
+## Backgrounds
+
+- `IDesktopWallpaper` sets pictures, for each screen, and slide shows. It waits for
+  Explorer, so it never answers while that restarts.
+- Message 0x052C to `Progman` makes Windows draw the wallpaper apart from the
+  icons. Since 24H2 both layers are inside `Progman`; before, the wallpaper had a
+  `WorkerW` of its own. A window put between them is behind the icons.
+- When Explorer ends, it takes child windows of `Progman` with it. A Media
+  Foundation player that lost its window never lets go of it, so the process
+  starts anew.
+- `Windows.System.UserProfile.LockScreen` sets the lock screen, with a still picture. Nothing else can be drawn there.
+- Wallpaper Engine is driven with its own commands (`-control openWallpaper`).
+
+## Small things of Explorer's
+
+- Favourites on Home: the verb `pintohomefile` adds a file; `unpinfromhomefile`
+  removes it and exists only on Home's own entry. `System.Home.IsPinned` tells.
+- Searches made before are in `Explorer\WordWheelQuery`, typed addresses in
+  `Explorer\TypedPaths`.
+- What the details pane lists is `System.PropList.PreviewDetails` of the file.
+- Pictures of folders of 256 pixels come with colours that are not multiplied by
+  their alpha when only folders are inside: white where they are clear.
+- `ShellExecute` completes names: with `x.ps1` beside a folder `x`, opening `x`
+  opens the script.

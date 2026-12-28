@@ -43,6 +43,14 @@ pub enum OpKind {
 }
 
 pub enum Msg {
+    TreeChanged(String),
+    /// What else there is to say about a file, for the details pane.
+    Facts(String, Vec<(String, String)>),
+    /// A drive has another name.
+    Drives,
+    /// Yes, that many files are to be opened.
+    OpenAll(bool),
+    Tip { path: String, text: String },
     Loaded { tab: u64, generation: u64, result: Result<Loaded, String> },
     /// The address turned out to be a file: open it.
     IsFile { tab: u64, generation: u64, path: String },
@@ -58,8 +66,8 @@ pub enum Msg {
     Preview { token: u64, path: String, what: Preview },
     /// A page of the PDF in the preview pane.
     Page { token: u64, page: usize, image: Option<Image> },
-    /// What SwiftDrive is doing; None when it is not running.
-    Drive(Option<crate::drive::Status>),
+    /// What SwiftDrive is doing; None when there is none.
+    Drive(Option<Box<crate::drive::Drive>>),
     /// An address SwiftDrive was asked for; `web` means open it, else copy it.
     Address { web: bool, result: Result<String, String> },
     /// Where a network device can be set up, if it has a web page.
@@ -93,6 +101,17 @@ impl Tx {
             }
         }
     }
+}
+
+/// Do something that may hang, such as asking a server that is gone, without
+/// waiting for it longer than this many milliseconds. It goes on regardless.
+pub fn within<T: Send + 'static>(ms: u64, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        shell::com_init();
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_millis(ms)).ok()
 }
 
 fn reason(e: &windows_core::Error) -> String {
@@ -133,6 +152,10 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
             }
         }
         shell::com_init();
+        if loc.path == crate::model::BACKGROUNDS {
+            let (list, virt) = crate::backdrop::list(&cancel);
+            return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: None }));
+        }
         if let Some((z, at)) = archive::inside(&loc.path) {
             match archive::list(&z, &at) {
                 Ok(Some((list, virt))) => return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: Some(z) })),
@@ -282,7 +305,7 @@ fn index_ready(path: &str) -> bool {
     INDEXES.try_lock().is_ok_and(|g| g.as_ref().and_then(|m| m.get(&d)).is_some_and(|x| x.1.elapsed() < Duration::from_secs(30)))
 }
 
-pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hidden: bool, fast: bool, cancel: Arc<AtomicBool>) {
+pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hidden: bool, fast: bool, flat: bool, cancel: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let start = Instant::now();
         let held = Mutex::new((Listing::default(), Instant::now(), 0usize));
@@ -300,8 +323,27 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
         let mut indexed = false;
         // Building an index takes seconds on a big drive, longer than scanning
         // one folder, so below the top level only use one that is ready.
-        let opens = crate::query::Query::new(&query).reads_files();
-        if fast && !opens && !root.is_empty() && (root.len() <= 3 || index_ready(&root)) {
+        let q = crate::query::Query::new(&query);
+        let opens = q.reads_files();
+        // What Windows knows of the inside of files comes at the same time.
+        let within = q.words().filter(|_| !flat && !root.starts_with(r"\\")).map(|_| {
+            let (root, query) = (root.clone(), query.clone());
+            std::thread::spawn(move || crate::find::inside(&root, &query, hidden))
+        });
+        if flat && !root.is_empty() {
+            if let Ok(l) = engine::list_dir(&root, &cancel, |_| true) {
+                let mut o = Listing::default();
+                for i in 0..l.len() {
+                    let (e, name) = (l.entries[i], l.name(i));
+                    let low: Vec<char> = name.to_lowercase().chars().collect();
+                    if (hidden || e.attrs & engine::ATTR_HIDDEN == 0) && q.hit(&low, &e, &|| shell::join(&root, &name)) {
+                        o.push(l.name16(i), e);
+                    }
+                }
+                sink(o);
+            }
+            indexed = true;
+        } else if fast && !opens && !root.is_empty() && (root.len() <= 3 || index_ready(&root)) {
             match index_for(&root) {
                 Ok((ix, rel)) => {
                     ix.search(&query, &rel, hidden, &cancel, &sink);
@@ -311,7 +353,7 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
                 Err(e) => how = format!(" without the fast index: {e}"),
             }
         }
-        if fast && !opens && root.is_empty() {
+        if fast && !opens && !flat && root.is_empty() {
             // The whole computer: every drive that has an index from it, the
             // others the slower way.
             for d in engine::fixed_drives() {
@@ -329,6 +371,9 @@ pub fn search(tx: Tx, tab: u64, generation: u64, root: String, query: String, hi
         }
         if !indexed {
             engine::search(&root, &query, hidden, &cancel, &sink);
+        }
+        if let Some(l) = within.filter(|_| !cancel.load(Relaxed)).and_then(|t| t.join().ok()) {
+            sink(l);
         }
         if cancel.load(Relaxed) {
             return;
@@ -395,18 +440,38 @@ pub fn preview(tx: Tx, token: u64, mut path: String, dir: bool, hidden: bool, px
     });
 }
 
-/// Follow SwiftDrive's state for as long as `want` stays set.
-pub fn follow_drive(tx: Tx, want: Arc<AtomicBool>) {
+pub fn facts(tx: Tx, path: String, fast: bool) {
     std::thread::spawn(move || {
-        let mut last = None;
-        while want.load(Relaxed) {
-            let now = crate::drive::status();
+        shell::com_init();
+        let v = crate::info::facts(&path, fast).unwrap_or_default();
+        tx.send(Msg::Facts(path, v));
+    });
+}
+
+/// Follow SwiftDrive's state: every second while `near` is set, as a synced
+/// folder is on screen, otherwise only now and then for the mark in the tree.
+pub fn follow_drive(tx: Tx, near: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let (mut f, mut last) = (crate::drive::Follower::default(), None);
+        loop {
+            let now = f.look();
             if last.as_ref() != Some(&now) {
                 last = Some(now.clone());
-                tx.send(Msg::Drive(now));
+                tx.send(Msg::Drive(now.map(Box::new)));
             }
-            std::thread::sleep(Duration::from_secs(1));
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_secs(1));
+                if near.load(Relaxed) {
+                    break;
+                }
+            }
         }
+    });
+}
+
+pub fn tell_drive(tx: Tx, what: crate::drive::Ask) {
+    std::thread::spawn(move || if let Err(e) = crate::drive::tell(what) {
+        tx.send(Msg::Note(e));
     });
 }
 
@@ -446,12 +511,53 @@ pub fn unpin(tx: Tx, paths: Vec<String>) {
         shell::com_init();
         let error = paths.iter().filter_map(|p| shell::unpin(p).err()).next().map(|e| e.message().trim().to_string());
         tx.send(Msg::Unpinned(error));
-        nav(tx, "pins".into());
+        nav(tx, "pins".into(), (false, false));
     });
 }
 
 /// Sub-folders for the navigation tree. `under` may be "pins" for Quick access.
-pub fn nav(tx: Tx, under: String) {
+/// Say when folders come or go in one of these, until `stop` is set.
+pub fn watch_tree(tx: Tx, paths: Vec<String>, stop: Arc<AtomicBool>) {
+    use windows::Win32::System::Threading::WaitForMultipleObjects;
+    std::thread::spawn(move || unsafe {
+        let (mut hs, mut ps) = (vec![], vec![]);
+        for p in paths.into_iter().take(60) {
+            let w = engine::extended(&p);
+            if let Ok(h) = FindFirstChangeNotificationW(PCWSTR(w.as_ptr()), false, FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES) {
+                hs.push(h);
+                ps.push(p);
+            }
+        }
+        while !stop.load(Relaxed) && !hs.is_empty() {
+            let r = WaitForMultipleObjects(&hs, false, 300);
+            if r == WAIT_TIMEOUT {
+                continue;
+            }
+            let i = r.0 as usize;
+            if i >= hs.len() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(150)); // more may follow
+            if FindNextChangeNotification(hs[i]).is_err() {
+                let _ = FindCloseChangeNotification(hs.remove(i));
+                ps.remove(i);
+                continue;
+            }
+            tx.send(Msg::TreeChanged(ps[i].clone()));
+        }
+        hs.into_iter().for_each(|h| drop(FindCloseChangeNotification(h)));
+    });
+}
+pub fn tip(tx: Tx, path: String) {
+    std::thread::spawn(move || {
+        shell::com_init();
+        if let Some(text) = shell::info_tip(&path) {
+            tx.send(Msg::Tip { path, text });
+        }
+    });
+}
+/// `hidden`: hidden folders too, and protected ones of the system.
+pub fn nav(tx: Tx, under: String, hidden: (bool, bool)) {
     std::thread::spawn(move || {
         let items = if under == "pins" || !Loc::new(&under).fs {
             shell::com_init();
@@ -473,7 +579,7 @@ pub fn nav(tx: Tx, under: String) {
             let Ok(l) = engine::list_dir(&under, &AtomicBool::new(false), |_| true) else { return tx.send(Msg::Nav { under, items: vec![], more: false }) };
             let mut idx: Vec<u32> = (0..l.len() as u32).filter(|&i| {
                 let a = l.entries[i as usize].attrs;
-                a & engine::ATTR_DIR != 0 && a & engine::ATTR_HIDDEN == 0
+                a & engine::ATTR_DIR != 0 && (a & engine::ATTR_HIDDEN == 0 || hidden.0 && (a & engine::ATTR_SYSTEM == 0 || hidden.1))
             }).collect();
             engine::sort(&l, &mut idx, engine::SortBy::Name, false, &|_| 0, false);
             idx.iter().map(|&i| NavItem { label: l.name(i as usize), path: shell::join(&under, &l.name(i as usize)) }).collect()
@@ -525,8 +631,11 @@ pub fn props(tx: Tx, tab: u64, dir: String, names: Vec<(String, bool)>, cols: Ve
 }
 
 pub enum Job {
-    Image { key: String, path: String, size: i32, thumb: bool, cached_only: bool },
+    /// `cloud`: when nothing is at hand, SwiftDrive may have a picture.
+    Image { key: String, path: String, size: i32, thumb: bool, cached_only: bool, cloud: bool },
     FolderState { dir: String, name: String },
+    /// A picture of an online-only file, from SwiftDrive.
+    Online { key: String, path: String, size: i32 },
 }
 
 /// Icon, thumbnail and folder-status workers. Newest request first, so what is
@@ -536,18 +645,26 @@ pub struct Pool(Arc<(Mutex<Queue>, Condvar)>);
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Job>,
-    /// A worker is on a network path. Only one may be, or a dead share would
-    /// tie up every worker and local icons would stop appearing.
-    net: bool,
+    /// A worker is waiting for a share, or for SwiftDrive. Only one may be for
+    /// each, or a dead share would tie up every worker and local icons would
+    /// stop appearing.
+    busy: [bool; 2],
 }
 impl Queue {
-    fn next(&mut self) -> Option<(Job, bool)> {
-        let remote = |j: &Job| matches!(j, Job::Image { path, .. } if path.starts_with(r"\\"));
-        let i = self.jobs.iter().rposition(|j| !self.net || !remote(j))?;
+    /// The next job, and which of the two it keeps waiting.
+    fn next(&mut self) -> Option<(Job, Option<usize>)> {
+        let lane = |j: &Job| match j {
+            Job::Online { .. } => Some(1),
+            Job::Image { path, .. } if path.starts_with(r"\\") => Some(0),
+            _ => None,
+        };
+        let i = self.jobs.iter().rposition(|j| lane(j).is_none_or(|l| !self.busy[l]))?;
         let j = self.jobs.remove(i);
-        let r = remote(&j);
-        self.net |= r;
-        Some((j, r))
+        let l = lane(&j);
+        if let Some(l) = l {
+            self.busy[l] = true;
+        }
+        Some((j, l))
     }
 }
 impl Pool {
@@ -558,7 +675,7 @@ impl Pool {
             std::thread::spawn(move || {
                 shell::com_init();
                 loop {
-                    let (job, remote) = {
+                    let (job, lane) = {
                         let mut g = q.0.lock().unwrap();
                         loop {
                             if let Some(j) = g.next() {
@@ -568,11 +685,42 @@ impl Pool {
                         }
                     };
                     match job {
-                        Job::Image { key, path, size, thumb, cached_only } => {
+                        Job::Online { key, path, size } => {
+                            let image = crate::drive::thumbnail(&path).ok().and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok()).map(|x| x.0);
+                            tx.send(Msg::Image { key, image });
+                        }
+                        Job::Image { key, path, size, thumb, cached_only, cloud } => {
+                            // A wallpaper of Wallpaper Engine has a picture of its own.
+                            if let Some(d) = path.strip_prefix('*') {
+                                let image = crate::wallengine::preview(d).and_then(|p| preview::picture(&p, (size as u32, size as u32)).ok()).map(|x| x.0);
+                                tx.send(Msg::Image { key, image });
+                                if let Some(l) = lane {
+                                    q.0.lock().unwrap().busy[l] = false;
+                                    q.1.notify_one();
+                                }
+                                continue;
+                            }
                             let image = match path.strip_prefix('?') {
                                 Some(ext) => shell::pretend(ext),
                                 None => shell::Pidl::parse(&path),
                             }.and_then(|p| p.item()).ok().and_then(|i| shell::image(&i, size, thumb, cached_only));
+                            if image.is_none() && cloud {
+                                let mut g = q.0.lock().unwrap();
+                                // At the back: what is on this PC goes first.
+                                let at = g.jobs.iter().take_while(|j| matches!(j, Job::Online { .. })).count();
+                                g.jobs.insert(at, Job::Online { key, path, size });
+                                if let Some(l) = lane {
+                                    g.busy[l] = false;
+                                }
+                                // Those scrolled past longest ago are not worth asking for.
+                                let gone = if at >= 60 { Some(g.jobs.remove(0)) } else { None };
+                                drop(g);
+                                if let Some(Job::Online { key, .. }) = gone {
+                                    tx.send(Msg::Image { key, image: None });
+                                }
+                                q.1.notify_one();
+                                continue;
+                            }
                             tx.send(Msg::Image { key, image });
                         }
                         Job::FolderState { dir, name } => {
@@ -580,8 +728,8 @@ impl Pool {
                             tx.send(Msg::FolderState { dir, name, state });
                         }
                     }
-                    if remote {
-                        q.0.lock().unwrap().net = false;
+                    if let Some(l) = lane {
+                        q.0.lock().unwrap().busy[l] = false;
                         q.1.notify_one();
                     }
                 }

@@ -204,6 +204,7 @@ impl Ui for Asker {
                 let note = if *why == Why::NoBin { "The Recycle Bin can't take this: it is too big, its path is too long, or this drive has no bin. This can't be undone." } else { "This can't be undone." };
                 Dialog { title: format!("Permanently delete {}?", what(v)), text: if l.is_empty() { note.into() } else { format!("{l}\n{note}") }, cards: cards(v), buttons: vec![("Delete permanently", 1), ("Cancel", 0)], ..Default::default() }
             }
+            Confirm::Extras(p) => Dialog { title: "Move without the extra information?".into(), text: format!("\u{201C}{}\u{201D} has extra information stored with it that the other drive can't keep. This applies to everything in this move that has some.", name_of(p)), cards: vec![one_card(p)], buttons: vec![("Move anyway", 1), ("Leave those here", 0)], ..Default::default() },
             Confirm::Ending(a, b) => Dialog { title: "Change the file type?".into(), text: format!("The name now ends in {} instead of {a}. The file may no longer open.", if b.is_empty() { "nothing" } else { b }), buttons: vec![("Change", 1), ("Cancel", 0)], ..Default::default() },
         };
         self.put(d).button == 1

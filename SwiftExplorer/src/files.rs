@@ -115,6 +115,8 @@ pub enum Confirm<'a> {
     Destroy(&'a [String], Why),
     /// The type of a file changes: old and new ending.
     Ending(&'a str, &'a str),
+    /// The drive it moves to has no room for the extra data stored with it.
+    Extras(&'a str),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Why {
@@ -378,6 +380,12 @@ pub fn bin_origin(p: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&w)).filter(|s| split(s).is_some_and(|x| !x.1.is_empty()))
 }
 
+/// When it was deleted.
+pub fn bin_time(p: &str) -> Option<i64> {
+    let b = std::fs::read(long(&bin_note(p)?)).ok()?;
+    Some(i64::from_le_bytes(b.get(16..24)?.try_into().ok()?))
+}
+
 /// Programs that have a file open.
 fn users_of(paths: &[&str]) -> Vec<String> {
     use windows::Win32::System::RestartManager::*;
@@ -408,6 +416,21 @@ fn users_of(paths: &[&str]) -> Vec<String> {
     }
 }
 
+/// Runs with more rights than the user's other programs have.
+pub fn raised() -> bool {
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION_TYPE, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut t = Default::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).is_err() {
+            return false;
+        }
+        let (mut kind, mut n) = (TOKEN_ELEVATION_TYPE::default(), 0);
+        let ok = GetTokenInformation(t, TokenElevationType, Some(&raw mut kind as _), size_of_val(&kind) as u32, &mut n).is_ok();
+        let _ = CloseHandle(t);
+        ok && kind == TokenElevationTypeFull
+    }
+}
 pub fn elevated() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }
@@ -497,6 +520,8 @@ struct Folder {
 struct Memory {
     skip: HashSet<u32>,
     admin: bool,
+    /// Whether extra data may be lost, once asked.
+    extras: Option<bool>,
 }
 
 pub struct Job<'a> {
@@ -504,7 +529,12 @@ pub struct Job<'a> {
     ui: &'a dyn Ui,
     live: &'a Live,
     out: &'a Mutex<Outcome>,
-    picks: HashMap<String, Pick>,
+    /// Answers given at the start, by where from and where to.
+    picks: HashMap<(String, String), Pick>,
+    /// What this job itself has put somewhere: never replaced by its own next file.
+    wrote: Mutex<HashSet<String>>,
+    /// Whether files in a folder can carry extra data.
+    streams: Mutex<HashMap<String, bool>>,
     memory: Mutex<Memory>,
     big: Mutex<()>,
     serial: AtomicU64,
@@ -512,7 +542,7 @@ pub struct Job<'a> {
 
 /// Do `act` to every task. Results are added to `out`.
 pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Outcome>) {
-    let mut job = Job { act, ui, live, out, picks: HashMap::new(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
+    let mut job = Job { act, ui, live, out, picks: HashMap::new(), wrote: Default::default(), streams: Default::default(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
     let mut nodes = vec![];
     let mut volumes: HashMap<String, Option<u32>> = HashMap::new();
     let mut vol = |p: &str| *volumes.entry(p.to_string()).or_insert_with(|| file_id(p).map(|x| x.0));
@@ -536,7 +566,7 @@ pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Out
             }
             // Renaming an online-only file out of OneDrive would strand it, so
             // whatever leaves the synced folder is copied (and downloaded).
-            cross |= vol(&from) != vol(&to) || crate::cloud::in_sync_root(&t.src) && !crate::cloud::in_sync_root(&t.dst);
+            cross |= vol(&from) != vol(&to) || crate::cloud::in_sync_root(&t.src) && !crate::cloud::in_sync_root(&to); // the new name does not exist yet
         }
         nodes.push(Node { src: t.src, dst: t.dst, names: t.names, pick: t.pick, top: true, record: true, cross });
     }
@@ -544,7 +574,7 @@ pub fn run(act: Act, tasks: Vec<Task>, ui: &dyn Ui, live: &Live, out: &Mutex<Out
         let found = job.find_clashes(&nodes);
         if !found.is_empty() {
             match ui.clashes(&found) {
-                Some(p) => job.picks = found.iter().zip(p).map(|(c, p)| (c.dst.path.to_lowercase(), p)).collect(),
+                Some(p) => job.picks = found.iter().zip(p).map(|(c, p)| ((c.src.path.to_lowercase(), c.dst.path.to_lowercase()), p)).collect(),
                 None => {
                     out.lock().unwrap().error = Some(err(183));
                     live.cancel.store(true, Relaxed);
@@ -590,8 +620,12 @@ impl Job<'_> {
         }
         a
     }
-    fn for_admin(&self, act: Act, src: &str, dst: &str, pick: Option<Pick>) {
-        self.out.lock().unwrap().admin.push((act, Task { src: src.into(), dst: dst.into(), names: Names::Ask, pick }));
+    fn for_admin(&self, n: &Node, pick: Option<Pick>) {
+        let pick = pick.or_else(|| self.picked(n));
+        self.out.lock().unwrap().admin.push((self.act, Task { src: n.src.clone(), dst: n.dst.clone(), names: n.names, pick }));
+    }
+    fn delete_as_admin(&self, src: &str) {
+        self.out.lock().unwrap().admin.push((Act::Delete, Task { src: src.into(), dst: String::new(), names: Names::Ask, pick: None }));
     }
     fn skip(&self) {
         self.out.lock().unwrap().skipped += 1;
@@ -674,10 +708,11 @@ impl Job<'_> {
         });
         // Folders last, innermost first.
         for f in folders.iter().rev() {
+            let whole = !f.made || self.folder_extras(f);
             if f.made {
                 finish_folder(f);
             }
-            if f.gone && !self.live.stopped() {
+            if whole && f.gone && !self.live.stopped() {
                 self.remove_folder(f);
             }
         }
@@ -690,7 +725,10 @@ impl Job<'_> {
 
     /// Totals for the progress bar, and whether it all fits.
     fn count(&self, src: &[String], to: Option<&str>, enough: &AtomicBool) {
-        let c = crate::info::count(src, enough, &|_| {});
+        // A link is one small thing, whatever it leads to.
+        let (links, src): (Vec<String>, Vec<String>) = src.iter().cloned().partition(|p| meta(p).is_ok_and(|m| m.link));
+        let mut c = crate::info::count(&src, enough, &|_| {});
+        c.files += links.len() as u64;
         if enough.load(Relaxed) {
             return;
         }
@@ -708,7 +746,7 @@ impl Job<'_> {
     }
 
     fn picked(&self, n: &Node) -> Option<Pick> {
-        n.pick.or_else(|| if self.picks.is_empty() { None } else { self.picks.get(&n.dst.to_lowercase()).copied() })
+        n.pick.or_else(|| if self.picks.is_empty() { None } else { self.picks.get(&(n.src.to_lowercase(), n.dst.to_lowercase())).copied() })
     }
     /// The name turned out to be taken. None: leave this one.
     fn decide(&self, n: &Node, m: &Meta) -> Option<Pick> {
@@ -720,6 +758,8 @@ impl Job<'_> {
         let can = !m.dir() && !d.dir() && n.names == Names::Ask;
         let p = match self.picked(n) {
             Some(Pick::Replace) if !can => None,
+            // Two files on their way to one name: the second must not destroy the first.
+            Some(Pick::Replace) if !self.wrote.lock().unwrap().insert(n.dst.to_lowercase()) => Some(Pick::Both),
             p => p,
         };
         let p = p.or_else(|| {
@@ -747,6 +787,7 @@ impl Job<'_> {
         }
     }
     fn record(&self, n: &Node, dst: &str, replaced: bool) {
+        self.wrote.lock().unwrap().insert(dst.to_lowercase());
         let mut o = self.out.lock().unwrap();
         if n.top {
             o.created.push(dst.into());
@@ -771,7 +812,7 @@ impl Job<'_> {
                 Ok(m) => break m,
                 Err(e) => match self.trouble(What::Read, &n.src, e, &[&n.src]) {
                     Answer::Retry => {}
-                    Answer::Admin => return self.for_admin(self.act, &n.src, &n.dst, n.pick),
+                    Answer::Admin => return self.for_admin(&n, n.pick),
                     _ => return,
                 },
             }
@@ -795,6 +836,9 @@ impl Job<'_> {
             return self.open_folder(n, m, false, tx, stack, folders);
         }
         // A folder to copy.
+        if !self.keeps_extras(&n) {
+            return self.skip();
+        }
         let (base, mut tries) = (n.dst.clone(), 0);
         loop {
             match std::fs::create_dir(long(&n.dst)).map_err(win) {
@@ -820,7 +864,7 @@ impl Job<'_> {
                 }
                 Err(e) => match self.trouble(What::Create, &n.dst, e, &[]) {
                     Answer::Retry => {}
-                    Answer::Admin => return self.for_admin(self.act, &n.src, &n.dst, n.pick),
+                    Answer::Admin => return self.for_admin(&n, n.pick),
                     _ => return,
                 },
             }
@@ -831,6 +875,11 @@ impl Job<'_> {
     /// None: given up, or `n.cross` was set because it is on another drive.
     fn rename_node(&self, n: &mut Node, m: &Meta) -> Option<bool> {
         self.now(&n.src);
+        // Lack of rights can hide that the name is taken, so look first.
+        if self.picked(n) == Some(Pick::Skip) && meta(&n.dst).is_ok() {
+            self.skip();
+            return None;
+        }
         let (base, mut tries) = (n.dst.clone(), 0);
         let mut pick = None;
         loop {
@@ -869,11 +918,43 @@ impl Job<'_> {
                 _ => match self.trouble(What::Move, &n.src, e, &if m.dir() { vec![] } else { vec![n.src.as_str(), n.dst.as_str()] }) {
                     Answer::Retry => {}
                     Answer::Admin => {
-                        self.for_admin(self.act, &n.src, &n.dst, pick);
+                        self.for_admin(n, pick);
                         return None;
                     }
                     _ => return None,
                 },
+            }
+        }
+    }
+
+    /// Whether extra data stored with an item survives the move, or may be lost.
+    fn keeps_extras(&self, n: &Node) -> bool {
+        if self.act != Act::Move || !n.cross || self.takes_streams(&n.dst) || !streams(&n.src).iter().any(|s| !s.eq_ignore_ascii_case(":Zone.Identifier:$DATA")) {
+            return true;
+        }
+        let mut m = self.memory.lock().unwrap();
+        if m.extras.is_none() && !self.live.stopped() {
+            m.extras = Some(self.ui.confirm(&Confirm::Extras(&n.src)));
+        }
+        m.extras == Some(true)
+    }
+    fn takes_streams(&self, dst: &str) -> bool {
+        let dir = split(dst).unwrap_or_default().0;
+        *self.streams.lock().unwrap().entry(dir).or_insert_with_key(|d| has_streams(d))
+    }
+    /// Copy the extra data of a folder. False when the old folder has to stay.
+    fn folder_extras(&self, f: &Folder) -> bool {
+        if !self.takes_streams(&f.dst) {
+            return true; // that was asked before
+        }
+        loop {
+            let r = streams(&f.src).iter().try_for_each(|s| {
+                let mut a = std::fs::File::open(long(&format!("{}{s}", f.src)))?;
+                std::io::copy(&mut a, &mut std::fs::File::create(long(&format!("{}{s}", f.dst)))?).map(|_| ())
+            });
+            let Err(e) = r else { return true };
+            if self.trouble(What::Copy, &f.src, win(e), &[]) != Answer::Retry {
+                return false;
             }
         }
     }
@@ -886,7 +967,7 @@ impl Job<'_> {
                 Err(_) if self.live.stopped() => return,
                 Err(e) => match self.trouble(What::Read, &n.src, e, &[]) {
                     Answer::Retry => {}
-                    Answer::Admin => return self.for_admin(self.act, &n.src, &n.dst, n.pick),
+                    Answer::Admin => return self.for_admin(&n, n.pick),
                     _ => return,
                 },
             }
@@ -921,7 +1002,7 @@ impl Job<'_> {
                 }
                 Err(e) => match self.trouble(What::Delete, &f.src, e, &[]) {
                     Answer::Retry => {}
-                    Answer::Admin => return self.for_admin(Act::Delete, &f.src, "", None),
+                    Answer::Admin => return self.delete_as_admin(&f.src),
                     _ => return,
                 },
             }
@@ -933,6 +1014,10 @@ impl Job<'_> {
     fn item(&self, i: Item) {
         let (n, m) = (&i.n, &i.m);
         self.now(&n.src);
+        if !m.link && !self.keeps_extras(n) {
+            self.skip();
+            return self.pass(m, 0);
+        }
         let _one = (m.size >= BIG && self.act != Act::Delete).then(|| self.big.lock().unwrap());
         let mut dst = n.dst.clone();
         let mut pick = None;
@@ -977,7 +1062,7 @@ impl Job<'_> {
                         }
                         match self.trouble(What::Copy, &n.src, e, &[&n.src, &dst]) {
                             Answer::Retry => {}
-                            Answer::Admin => return self.for_admin(self.act, &n.src, &n.dst, pick),
+                            Answer::Admin => return self.for_admin(n, pick),
                             _ => {
                                 self.pass(m, 0);
                                 return;
@@ -995,7 +1080,7 @@ impl Job<'_> {
                 Err(e) => match self.trouble(What::Delete, &n.src, e, &[&n.src]) {
                     Answer::Retry => {}
                     Answer::Admin => {
-                        self.for_admin(Act::Delete, &n.src, "", None);
+                        self.delete_as_admin(&n.src);
                         break;
                     }
                     _ => break,
@@ -1080,6 +1165,36 @@ impl Job<'_> {
             let _ = remove(&tmp, &t);
         }
         r.map(|_| true)
+    }
+}
+
+/// The named streams of a file or folder: extra data kept beside its contents.
+fn streams(p: &str) -> Vec<String> {
+    let mut out = vec![];
+    let mut d = WIN32_FIND_STREAM_DATA::default();
+    unsafe {
+        let Ok(h) = FindFirstStreamW(PCWSTR(extended(p).as_ptr()), FindStreamInfoStandard, &mut d as *mut _ as _, None) else { return out };
+        loop {
+            let n = d.cStreamName.iter().position(|c| *c == 0).unwrap_or(d.cStreamName.len());
+            let s = String::from_utf16_lossy(&d.cStreamName[..n]);
+            if s != "::$DATA" && s.ends_with(":$DATA") {
+                out.push(s);
+            }
+            if FindNextStreamW(h, &mut d as *mut _ as _).is_err() {
+                break;
+            }
+        }
+        let _ = FindClose(h);
+    }
+    out
+}
+/// Whether the drive of a folder can keep such data. Unknown counts as yes.
+fn has_streams(dir: &str) -> bool {
+    let (mut root, mut flags) = ([0u16; 1024], 0);
+    unsafe {
+        GetVolumePathNameW(PCWSTR(extended(dir).as_ptr()), &mut root).is_err()
+            || GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, Some(&mut flags), None).is_err()
+            || flags & 0x40000 != 0
     }
 }
 
@@ -1286,7 +1401,8 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
             let mut tasks = vec![];
             for (p, n) in &v {
                 let Some((d, old)) = split(p) else { continue };
-                if shell::vital(p) {
+                // A deleted file whose name changes can never be restored.
+                if shell::vital(p) || p.to_lowercase().contains(r":\$recycle.bin\") {
                     ui.trouble(&Trouble { what: What::Vital, path: p.clone(), error: err(5), who: vec![], admin: false });
                     continue;
                 }
@@ -1341,7 +1457,12 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
         if !all {
             o.error.get_or_insert(err(5));
         }
-        o.undo.extend(undo);
+        // That program cannot know that what it moved out of our own folder was a copy.
+        let stage = o.stage.as_ref().map(|s| s.to_lowercase());
+        o.undo.extend(undo.into_iter().map(|u| match u {
+            Undo::MoveBack { at, dir, .. } if stage.as_ref().is_some_and(|s| dir.to_lowercase().starts_with(s.as_str())) => Undo::Remove { at },
+            u => u,
+        }));
         o.created.extend(made.into_iter().filter(|p| meta(p).is_ok()));
         for f in o.leftover.iter().rev() {
             let _ = std::fs::remove_dir(long(f)); // only when empty
@@ -1406,6 +1527,7 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
         }
         tops = std::fs::read_dir(long(&stage)).into_iter().flatten().flatten().map(|e| join(&stage, &e.file_name().to_string_lossy())).collect();
     }
+    let mut near_gone = near.clone();
     let done = match &dest {
         None => {
             let tasks = |v: &[String]| v.iter().filter_map(|p| Some(Task { src: p.clone(), dst: join(to, &split(p)?.1), names: Names::Ask, pick: None })).collect::<Vec<_>>();
@@ -1414,7 +1536,12 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
             true
         }
         Some((zip, at)) => match put_in(zip, at, near.iter().chain(&tops), ui, live) {
-            Ok(Some(made)) => {
+            Ok(Some((made, kept))) => {
+                // What was skipped stays where it was.
+                near_gone.retain(|p| !kept.contains(p));
+                if tops.iter().any(|p| kept.contains(p)) {
+                    zips.clear();
+                }
                 out.lock().unwrap().created.extend(made.iter().map(|n| join(to, n)));
                 true
             }
@@ -1441,24 +1568,43 @@ fn take(items: Vec<String>, to: &str, cut: bool, ui: &dyn Ui, live: &Live, out: 
             give_up(&z, e);
         }
     }
-    if dest.is_some() && !near.is_empty() {
-        shell::recycle(&near, &live.cancel, &|_| {});
+    if dest.is_some() && !near_gone.is_empty() {
+        let r = shell::recycle(&near_gone, &live.cancel, &|_| {});
+        // It is in the zip, but the old one is still there too.
+        if let Some((p, e)) = r.failed.into_iter().next().or_else(|| r.refused.into_iter().next().map(|p| (p, err(50)))) {
+            ui.trouble(&Trouble { what: What::Delete, path: p, error: e.clone(), who: vec![], admin: false });
+            out.lock().unwrap().error.get_or_insert(e);
+        }
     }
 }
-/// Add files and folders to a zip. The top names used, or None when cancelled.
-fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &dyn Ui, live: &Live) -> Result<Option<Vec<String>>> {
+/// Names used at the top, and which sources were not, or not wholly, added.
+type Added = (Vec<String>, Vec<String>);
+/// Add files and folders to a zip. None when cancelled.
+fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &dyn Ui, live: &Live) -> Result<Option<Added>> {
     let have = archive::names(zip)?;
     let base = if at.is_empty() { String::new() } else { format!("{at}/") };
     let mut edit = archive::Edit::default();
-    let (mut made, mut clash, mut ask) = (vec![], vec![], vec![]);
+    let (mut made, mut clash, mut ask, mut kept) = (vec![], vec![], vec![], vec![]);
+    let mut used = HashSet::new();
+    let number = |n: &str, dir: bool, used: &HashSet<String>| {
+        let (d, leaf) = n.rsplit_once('/').unwrap_or(("", n));
+        let (stem, ext) = leaf.rfind('.').filter(|&p| p > 0 && !dir).map_or((leaf, ""), |p| leaf.split_at(p));
+        (2..).map(|i| format!("{d}{}{stem} ({i}){ext}", if d.is_empty() { "" } else { "/" })).find(|t| !have.contains_key(&t.to_lowercase()) && !used.contains(&t.to_lowercase())).unwrap()
+    };
     for p in from {
         if real(p).is_some_and(|a| real(zip).is_some_and(|z| z == a || z.starts_with(&format!("{a}\\")))) {
             return Err(Error::new(E_FAIL, "A zip file can't be put into itself."));
         }
         let Some((_, name)) = split(p) else { continue };
         let mut all = vec![];
-        archive::walk(p, &format!("{base}{name}"), &mut all)?;
-        made.push(name);
+        let mut top = format!("{base}{name}");
+        if !used.insert(top.to_lowercase()) {
+            // Another one of that name, from elsewhere, is going in as well.
+            top = number(&top, meta(p)?.dir(), &used);
+            used.insert(top.to_lowercase());
+        }
+        archive::walk(p, &top, &mut all)?;
+        made.push(top[base.len()..].to_string());
         let hit = all.iter().any(|(_, n, dir)| have.get(&n.to_lowercase()).is_some_and(|h| !(*dir && h.0)));
         if !hit {
             edit.add.push((p.clone(), all[0].1.clone()));
@@ -1475,7 +1621,7 @@ fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &
                         dst: Side { path: join(zip, &n.replace('/', "\\")), size: h.1, time: h.2, dir: h.0 },
                         can_replace: !dir && !h.0,
                     });
-                    ask.push((src, n, dir));
+                    ask.push((src, n, dir, p));
                 }
                 None if dir => {}
                 None => edit.add.push((src, n)),
@@ -1484,27 +1630,26 @@ fn put_in<'a>(zip: &str, at: &str, from: impl Iterator<Item = &'a String>, ui: &
     }
     if !clash.is_empty() {
         let Some(picks) = ui.clashes(&clash) else { return Ok(None) };
-        for ((src, n, dir), pick) in ask.into_iter().zip(picks) {
+        for ((src, n, dir, p), pick) in ask.into_iter().zip(picks) {
             match pick {
-                Pick::Skip => {}
+                Pick::Skip => kept.push(p.clone()),
                 Pick::Replace if !dir && !have[&n.to_lowercase()].0 => {
                     edit.drop.push(n.clone());
                     edit.add.push((src, n));
                 }
                 _ => {
-                    let (d, leaf) = n.rsplit_once('/').map_or(("", &n[..]), |x| x);
-                    let (stem, ext) = leaf.rfind('.').filter(|&p| p > 0 && !dir).map_or((leaf, ""), |p| leaf.split_at(p));
-                    let to = (2..).map(|i| format!("{d}{}{stem} ({i}){ext}", if d.is_empty() { "" } else { "/" })).find(|t| !have.contains_key(&t.to_lowercase())).unwrap();
+                    let to = number(&n, dir, &used);
+                    used.insert(to.to_lowercase());
                     edit.add.push((src, to));
                 }
             }
         }
     }
     if edit.add.is_empty() {
-        return Ok(Some(made));
+        return Ok(Some((made, kept)));
     }
     archive::edit(zip, &edit, live)?;
-    Ok(Some(made))
+    Ok(Some((made, kept)))
 }
 
 fn new_item(want: &str, file: bool, ui: &dyn Ui, out: &Mutex<Outcome>) {
@@ -1637,12 +1782,35 @@ fn helper_args(v: &[(Act, Task)]) -> Vec<String> {
         let p = match t.pick {
             Some(Pick::Replace) => 'r',
             Some(Pick::Both) => 'b',
-            _ => 'a',
+            Some(Pick::Skip) => 's',
+            None => 'a',
         };
-        a.push(format!("{p}|{}", t.src));
+        let n = match t.names {
+            Names::Ask => "",
+            Names::Copy => "c",
+            Names::Rename => "n",
+        };
+        a.push(format!("{p}{n}|{}", t.src));
         a.push(t.dst.clone());
     }
     a
+}
+/// Run a program with administrator rights and wait. None if the user refused.
+pub fn run_admin(exe: &str, args: &str) -> Option<u32> {
+    use windows::Win32::System::Threading::*;
+    use windows::Win32::UI::Shell::*;
+    let (exe, args) = (engine::wide(exe), engine::wide(args));
+    let mut i = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC, lpVerb: windows_core::w!("runas"), lpFile: PCWSTR(exe.as_ptr()), lpParameters: PCWSTR(args.as_ptr()), nShow: 1, ..Default::default() };
+    unsafe {
+        if ShellExecuteExW(&mut i).is_err() || i.hProcess.is_invalid() {
+            return None;
+        }
+        let mut c = 1;
+        WaitForSingleObject(i.hProcess, INFINITE);
+        let _ = GetExitCodeProcess(i.hProcess, &mut c);
+        let _ = CloseHandle(i.hProcess);
+        Some(c)
+    }
 }
 /// Run those steps in a copy of this program with administrator rights.
 /// Windows asks the user first. Whether all of it worked, and how to undo it.
@@ -1763,12 +1931,18 @@ pub fn run_alone(args: &[String]) -> bool {
             continue;
         }
         let (Some((p, src)), Some(dst), Some(g)) = (a.split_once('|'), i.next(), groups.last_mut()) else { return false };
-        let pick = match p {
-            "r" => Some(Pick::Replace),
-            "b" => Some(Pick::Both),
+        let pick = match p.get(..1) {
+            Some("r") => Some(Pick::Replace),
+            Some("b") => Some(Pick::Both),
+            Some("s") => Some(Pick::Skip),
             _ => None,
         };
-        g.1.push(Task { src: src.into(), dst: dst.clone(), names: Names::Ask, pick });
+        let names = match p.get(1..) {
+            Some("c") => Names::Copy,
+            Some("n") => Names::Rename,
+            _ => Names::Ask,
+        };
+        g.1.push(Task { src: src.into(), dst: dst.clone(), names, pick });
     }
     let theme = crate::gfx::Theme::new(shell::dark_mode(), shell::accent());
     let d = jobs::run(Look { owner: 0, theme }, move |ui, live| {

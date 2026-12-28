@@ -21,7 +21,7 @@ const FIRST: u32 = 1;
 const OURS: &[&str] = &[
     "open", "opennewwindow", "opennewtab", "opennewprocess", "explore", "cut", "copy", "paste", "pastelink", "delete", "rename", "link", "properties", "copyaspath",
     "openas", "openwith", "runas", "windows.modernshare", "windows.share", "pintohome", "unpinfromhome", "pintohomefile", "refresh", "undo", "redo",
-    "previousversions", "find", "opencontaining", "windows.cliptoarchive", "extract", "wiki", "windows.compressto",
+    "previousversions", "find", "opencontaining", "windows.cliptoarchive", "extract", "wiki", "windows.compressto", "setdesktopwallpaper",
 ];
 
 pub enum Target {
@@ -74,8 +74,10 @@ impl Host {
             }
             let mut templates: Vec<u32> = vec![];
             let m = Loaded::new(owner, &target, extended);
+            // Our own "Unpin from Home" does this for a folder. For a recent file it is theirs.
+            let folder = matches!(&target, Target::Items(v) if v.len() == 1 && shell::is_folder(&v[0]));
             if let Ok(m) = &m {
-                let (rows, subs) = m.top();
+                let (rows, subs) = m.top(folder);
                 say(Reply::Rows(rows));
                 for (n, sub) in subs {
                     let (rows, kind) = m.sub(sub);
@@ -248,11 +250,11 @@ impl Loaded {
         if (FIRST..0x7fff).contains(&id) { shell::verb_of(&self.cm, id - FIRST) } else { String::new() }
     }
 
-    fn top(&self) -> (Vec<Row>, Vec<(usize, HMENU)>) {
+    fn top(&self, folder: bool) -> (Vec<Row>, Vec<(usize, HMENU)>) {
         let (mut rows, mut subs) = (Vec::<Row>::new(), vec![]);
         for (r, id, sub) in self.read(self.menu) {
             let sep = matches!(r.kind, Kind::Sep);
-            if sep && rows.last().is_none_or(|l| matches!(l.kind, Kind::Sep)) || !sep && sub.is_none() && OURS.contains(&self.verb(id).as_str()) {
+            if sep && rows.last().is_none_or(|l| matches!(l.kind, Kind::Sep)) || !sep && sub.is_none() && { let v = self.verb(id); OURS.contains(&v.as_str()) || folder && v == "removefromhome" } {
                 continue;
             }
             if let Some(s) = sub {

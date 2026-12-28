@@ -125,7 +125,7 @@ pub fn list(zip: &str, at: &str) -> Result<Option<(Listing, Vec<VirtualItem>)>> 
         l.push(&name.encode_utf16().collect::<Vec<_>>(), e);
         let ext = if e.is_dir() { "\\".into() } else { name.rfind('.').map(|p| name[p..].to_lowercase()).unwrap_or_default() };
         let type_name = types.entry(ext.clone()).or_insert_with(|| shell::type_name(if e.is_dir() { "" } else { &ext }, e.is_dir())).clone();
-        VirtualItem { pidl: Pidl(std::ptr::null_mut()), parse: join(&base, &name), is_fs: false, folder: e.is_dir(), type_name, space: None, props: vec![] }
+        VirtualItem { pidl: Pidl(std::ptr::null_mut()), parse: join(&base, &name), is_fs: false, folder: e.is_dir(), type_name, space: None, props: vec![], pinned: false }
     }).collect();
     Ok(Some((l, items)))
 }
@@ -374,7 +374,13 @@ pub fn edit(zip: &str, c: &Edit, live: &Live) -> Result<()> {
         unsafe { ReplaceFileW(PCWSTR(extended(zip).as_ptr()), PCWSTR(extended(&new).as_ptr()), PCWSTR::null(), REPLACEFILE_IGNORE_MERGE_ERRORS, None, None) }
     });
     if r.is_err() {
-        let _ = std::fs::remove_file(long(&new)); // our own unfinished file
+        if meta(zip).is_ok() {
+            let _ = std::fs::remove_file(long(&new)); // our own unfinished file
+        } else if meta(&new).is_ok() {
+            // Windows took the old file away and then failed: this is the only
+            // one left, and it is complete.
+            return std::fs::rename(long(&new), long(zip)).map_err(|_| fail(format!("The zip file could not get its name back. It is complete, and is now called {new}")));
+        }
     }
     r
 }

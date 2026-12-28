@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     #[test]
     fn tab_as_text() {
-        let look = Look { cols: None, view: View::Tiles, sort: SortBy::Size, desc: true, group: GroupBy::Type };
+        let look = Look { cols: None, view: View::Tiles, sort: SortBy::Size, desc: true, then: None, group: GroupBy::Type };
         let mut t = Tab::new(1, Loc::new(r"C:\a b\ü, ='%"), look.clone());
         t.back = [THIS_PC, r"C:\", r"C:\a b"].map(Loc::new).into();
         t.fwd = vec![Loc::new(r"\\srv\share\x")];

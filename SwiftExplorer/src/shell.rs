@@ -39,12 +39,59 @@ impl Pidl {
         // Folders outside the desktop's own children (Home) need the shell: form.
         one(path).or_else(|e| if path.starts_with("::") { one(&format!("shell:{path}")) } else { Err(e) })
     }
+    /// Step by step from the desktop. `parse` takes a short cut to Downloads and
+    /// the like, and Windows does not see that the two are the same place.
+    pub fn parse_long(path: &str) -> Result<Pidl> {
+        if path.starts_with("::") {
+            return Self::parse(path);
+        }
+        let mut p = std::ptr::null_mut();
+        unsafe { SHGetDesktopFolder()?.ParseDisplayName(HWND::default(), None, PCWSTR(wide(path).as_ptr()), None, &mut p, std::ptr::null_mut()) }.map(|_| Pidl(p))
+    }
     pub fn item(&self) -> Result<IShellItem> {
         unsafe { SHCreateItemFromIDList(self.0) }
     }
     pub fn name(&self, kind: SIGDN) -> Option<String> {
         unsafe { SHGetNameFromIDList(self.0, kind).ok().map(take) }
     }
+}
+
+/// Names and places from below the desktop down to `path`.
+pub fn way_to(path: &str) -> Option<Vec<(String, String)>> {
+    let p = Pidl::parse(path).ok()?;
+    let mut out = vec![];
+    while unsafe { (*p.0).mkid.cb } != 0 {
+        let full = p.name(SIGDN_DESKTOPABSOLUTEPARSING)?;
+        out.push((p.name(SIGDN_NORMALDISPLAY)?, full));
+        if !unsafe { ILRemoveLastID(Some(p.0)) }.as_bool() {
+            break;
+        }
+    }
+    if let Some(l) = out.first_mut() {
+        l.1 = path.into(); // as it was asked for
+    }
+    out.reverse();
+    Some(out)
+}
+/// What Windows' own tip says of an item.
+pub fn info_tip(path: &str) -> Option<String> {
+    let q: IQueryInfo = unsafe { Pidl::parse(path).ok()?.item().ok()?.BindToHandler(None, &BHID_SFUIObject) }.ok()?;
+    let s = take(unsafe { q.GetInfoTip(QITIPF_USESLOWTIP) }.ok()?);
+    Some(s.replace("\r\n", "\n").trim().to_string()).filter(|s| !s.is_empty())
+}
+/// Windows opens items with one click when it is set so.
+pub fn one_click() -> bool {
+    let mut s = SHELLSTATEA::default();
+    unsafe { SHGetSetSettings(Some(&mut s), SSF_DOUBLECLICKINWEBVIEW, false) };
+    s._bitfield1 & 1 << 5 == 0
+}
+/// Fonts have to be installed, which copying does not do.
+pub fn is_fonts(path: &str) -> bool {
+    known_folder(&FOLDERID_Fonts).is_some_and(|f| f.eq_ignore_ascii_case(path.trim_end_matches('\\')))
+}
+/// A real folder, not an archive that can be opened like one.
+pub fn is_folder(p: &Pidl) -> bool {
+    p.item().and_then(|i| unsafe { i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) }).is_ok_and(|a| a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM))
 }
 
 /// Convert and free a CoTaskMem string.
@@ -77,7 +124,7 @@ pub fn app_icon(small: bool) -> HICON {
     unsafe { LoadImageW(Some(m.into()), PCWSTR(1 as _), IMAGE_ICON, s, s, LR_SHARED) }.map_or(HICON::default(), |h| HICON(h.0))
 }
 
-fn reg_text(key: &str, name: &str) -> Option<String> {
+pub fn reg_text(key: &str, name: &str) -> Option<String> {
     let mut b = [0u16; 1024];
     let mut n = size_of_val(&b) as u32;
     let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(wide(key).as_ptr()), PCWSTR(wide(name).as_ptr()), RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)) };
@@ -121,7 +168,15 @@ pub fn cloud_roots() -> Vec<(String, String)> {
             v.push((p.rsplit('\\').next().unwrap_or("OneDrive").into(), p));
         }
     }
+    tell_apart(&mut v);
     v
+}
+/// One program can sync several folders under the same name.
+fn tell_apart(v: &mut [(String, String)]) {
+    let names: Vec<String> = v.iter().map(|x| x.0.clone()).collect();
+    for x in v.iter_mut().filter(|x| names.iter().filter(|n| **n == x.0).count() > 1) {
+        x.0 = format!("{} ({})", x.0, x.1.trim_end_matches('\\').rsplit('\\').next().unwrap_or(&x.1));
+    }
 }
 
 /// Whether a Linux system is installed, for its place in the tree.
@@ -152,6 +207,8 @@ pub struct VirtualItem {
     pub space: Option<(u64, u64)>,
     /// Values of the extra columns asked for.
     pub props: Vec<(u8, crate::columns::Val)>,
+    /// On Home: put there by the user, not by use.
+    pub pinned: bool,
 }
 
 const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac), pid: 12 };
@@ -176,6 +233,8 @@ pub fn list_virtual(pidl: &Pidl) -> Result<(Listing, Vec<VirtualItem>)> {
 /// The same, one at a time as they are found, until `f` returns false.
 /// Finding computers on the network takes half a minute.
 pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, VirtualItem) -> bool) -> Result<()> {
+    let home = pidl.name(SIGDN_DESKTOPABSOLUTEPARSING).as_deref() == Some(crate::model::HOME);
+    let pin = home.then(|| crate::columns::key_of("System.Home.IsPinned")).flatten();
     unsafe {
         let en: IEnumShellItems = pidl.item()?.BindToHandler(None::<&IBindCtx>, &BHID_EnumItems)?;
         loop {
@@ -191,7 +250,7 @@ pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, V
             // Archives are folders and streams at once; treat them as files here.
             let folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
             let mut e = Entry { attrs: if folder { ATTR_DIR } else { 0 } | if a.contains(SFGAO_HIDDEN) { ATTR_HIDDEN } else { 0 }, ..Default::default() };
-            let mut space = None;
+            let (mut space, mut pinned) = (None, false);
             let (mut type_name, mut props) = (String::new(), vec![]);
             if let Ok(i2) = it.cast::<IShellItem2>() {
                 e.size = i2.GetUInt64(&PKEY_SIZE).unwrap_or(0);
@@ -199,13 +258,14 @@ pub fn each_virtual(pidl: &Pidl, cols: &[u8], f: &mut dyn FnMut(&[u16], Entry, V
                     e.modified = (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64;
                 }
                 type_name = i2.GetString(&PKEY_TYPE).map(take).unwrap_or_default();
+                pinned = pin.is_some_and(|k| i2.GetBool(&k).is_ok_and(|b| b.as_bool()));
                 props = crate::columns::of_item(&i2, cols, !a.contains(SFGAO_FILESYSTEM));
                 if parse.len() == 3 && parse.ends_with(":\\") {
                     space = i2.GetUInt64(&PKEY_CAPACITY).ok().map(|c| (i2.GetUInt64(&PKEY_FREE).unwrap_or(0), c));
                 }
             }
             let Ok(id) = SHGetIDListFromObject(&it) else { continue };
-            if !f(&name.encode_utf16().collect::<Vec<_>>(), e, VirtualItem { pidl: Pidl(id), parse, is_fs: a.contains(SFGAO_FILESYSTEM), folder: a.contains(SFGAO_FOLDER), type_name, space, props }) {
+            if !f(&name.encode_utf16().collect::<Vec<_>>(), e, VirtualItem { pidl: Pidl(id), parse, is_fs: a.contains(SFGAO_FILESYSTEM), folder: a.contains(SFGAO_FOLDER), type_name, space, props, pinned }) {
                 break;
             }
         }
@@ -464,9 +524,11 @@ pub fn open(hwnd: HWND, p: &Pidl, dir: Option<&str>) -> Result<()> {
 }
 
 pub fn run(file: &str, args: &str, dir: &str, verb: &str) {
-    unsafe {
-        ShellExecuteW(None, PCWSTR(wide(verb).as_ptr()), PCWSTR(wide(file).as_ptr()), PCWSTR(wide(args).as_ptr()), PCWSTR(wide(dir).as_ptr()), SW_SHOWNORMAL);
-    }
+    let _ = started(file, args, dir, verb);
+}
+/// The same, and whether it worked.
+pub fn started(file: &str, args: &str, dir: &str, verb: &str) -> bool {
+    unsafe { ShellExecuteW(None, PCWSTR(wide(verb).as_ptr()), PCWSTR(wide(file).as_ptr()), PCWSTR(wide(args).as_ptr()), PCWSTR(wide(dir).as_ptr()), SW_SHOWNORMAL) }.0 as usize > 32
 }
 
 // ---------------------------------------------------------------- file operations
@@ -653,7 +715,9 @@ fn recycle_if(paths: &[String], cancel: &Arc<std::sync::atomic::AtomicBool>, ste
     let mut todo: Vec<String> = vec![];
     for p in paths {
         let room = *rooms.entry(p.get(..2).unwrap_or("").to_lowercase()).or_insert_with(|| room(p));
-        let c = crate::info::count(std::slice::from_ref(p), cancel, &|_| {});
+        // Only the link itself goes, not what it leads to.
+        let link = crate::files::meta(p).is_ok_and(|m| m.link);
+        let c = if link { Default::default() } else { crate::info::count(std::slice::from_ref(p), cancel, &|_| {}) };
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             break;
         }
@@ -861,9 +925,13 @@ pub fn drop_target(hwnd: HWND, p: &Pidl) -> Result<IDropTarget> {
     }
 }
 
-/// Start dragging a selection. Blocks until dropped or cancelled.
-pub fn drag(hwnd: HWND, p: &[Pidl]) -> Result<DROPEFFECT> {
-    unsafe { SHDoDragDrop(Some(hwnd), &data_object(p)?, None::<&IDropSource>, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK) }
+/// Start dragging a selection. Blocks until dropped or cancelled. A `stand_in`,
+/// such as a pin, can only be linked to: nobody means to move what it stands for.
+/// The same goes for whole drives.
+pub fn drag(hwnd: HWND, p: &[Pidl], stand_in: bool) -> Result<DROPEFFECT> {
+    let drive = |p: &Pidl| p.name(SIGDN_FILESYSPATH).is_some_and(|n| n.trim_end_matches('\\').ends_with(':'));
+    let may = if stand_in || p.iter().any(drive) { DROPEFFECT_LINK } else { DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK };
+    unsafe { SHDoDragDrop(Some(hwnd), &data_object(p)?, None::<&IDropSource>, may) }
 }
 
 // ---------------------------------------------------------------- images
@@ -874,6 +942,17 @@ pub struct Image {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u8>,
+}
+
+/// Most pictures come with their colours already multiplied, but not all: large
+/// ones of folders are white where they are clear.
+fn premultiply(px: &mut [u8]) {
+    if px.chunks_exact(4).any(|p| p[..3].iter().any(|&c| c > p[3])) {
+        px.chunks_exact_mut(4).for_each(|p| {
+            let a = p[3] as u32;
+            p[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
+        });
+    }
 }
 
 pub fn from_bitmap(b: HBITMAP) -> Option<Image> {
@@ -892,6 +971,7 @@ pub fn from_bitmap(b: HBITMAP) -> Option<Image> {
         if px.chunks_exact(4).all(|p| p[3] == 0) {
             px.chunks_exact_mut(4).for_each(|p| p[3] = 255);
         }
+        premultiply(&mut px);
         Some(Image { w: w as u32, h: h as u32, px })
     }
 }
@@ -928,6 +1008,33 @@ fn reg_dword(key: PCWSTR, name: &str) -> Option<u32> {
     let mut n = 4u32;
     unsafe { RegGetValueW(HKEY_CURRENT_USER, key, PCWSTR(wide(name).as_ptr()), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)).is_ok().then_some(v) }
 }
+const TYPED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths";
+/// Addresses typed before, newest first, in the list Explorer has too.
+pub fn typed() -> Vec<String> {
+    (1..=25).map_while(|n| reg_text(TYPED, &format!("url{n}"))).collect()
+}
+pub fn set_typed(new: Option<&str>) {
+    let mut v = if new.is_some() { typed() } else { vec![] };
+    if let Some(n) = new {
+        v.retain(|o| !o.eq_ignore_ascii_case(n));
+        v.insert(0, n.into());
+        v.truncate(25);
+    }
+    for i in 1..=25 {
+        let (k, name) = (wide(TYPED), wide(&format!("url{i}")));
+        let _ = match v.get(i - 1) {
+            Some(s) => {
+                let w = wide(s);
+                unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(w.as_ptr() as _), size_of_val(&w[..]) as u32) }
+            }
+            None => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), PCWSTR(name.as_ptr())) },
+        };
+    }
+}
+/// Titles show the whole path.
+pub fn full_path() -> bool {
+    reg_dword(w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\CabinetState"), "FullPath") == Some(1)
+}
 /// A value from Explorer's own settings, so both apps agree.
 pub fn explorer_setting(name: &str) -> Option<u32> {
     reg_dword(ADV, name)
@@ -955,6 +1062,12 @@ pub fn preview_clsid(ext: &str) -> Option<GUID> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synced_folders_of_one_name() {
+        let mut v = [("Swift", r"C:\U\OneDrive"), ("Drop", r"C:\U\Drop"), ("Swift", r"D:\Old\")].map(|(a, b)| (a.to_string(), b.to_string()));
+        tell_apart(&mut v);
+        assert_eq!(v.map(|x| x.0), ["Swift (OneDrive)", "Drop", "Swift (Old)"]);
+    }
 
     fn dir(tag: &str) -> String {
         let d = std::env::temp_dir().join(format!("swx_sh_{tag}_{}", std::process::id()));
@@ -1002,6 +1115,23 @@ mod tests {
         assert_eq!(r.undo.len(), 1);
         ok(perform(None, Op::Undo(r.undo)));
         assert_eq!(std::fs::read(&a).unwrap(), b"keep me");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A link goes to the bin as a link, whatever became of its target.
+    #[test]
+    fn recycling_links() {
+        com_init();
+        let d = dir("binlink");
+        let (t, l) = (join(&d, "target"), join(&d, "link"));
+        std::fs::create_dir(&t).unwrap();
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J", &l, &t]).stdout(std::process::Stdio::null()).status().unwrap().success());
+        std::fs::remove_dir(&t).unwrap();
+        let r = recycle(&[l.clone()], &Default::default(), &|_| {});
+        assert!(r.failed.is_empty() && r.refused.is_empty(), "{:?} {:?}", r.failed, r.refused);
+        assert!(std::fs::symlink_metadata(&l).is_err());
+        assert!(perform(None, Op::Undo(r.undo)).error.is_none());
+        std::fs::remove_dir(&l).unwrap();
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1079,5 +1209,18 @@ mod tests {
         assert!(i.w > 0 && i.px.iter().any(|&b| b != 0));
         assert!(!type_name(".txt", false).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    #[test]
+    fn clear_pixels_carry_no_colour() {
+        let mut p = [255, 255, 255, 0, 200, 100, 50, 128, 9, 9, 9, 255];
+        super::premultiply(&mut p);
+        assert_eq!(p, [0, 0, 0, 0, 100, 50, 25, 128, 9, 9, 9, 255]);
+        let q = p;
+        super::premultiply(&mut p);
+        assert_eq!(p, q, "already multiplied: left alone");
     }
 }

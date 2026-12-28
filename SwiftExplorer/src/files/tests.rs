@@ -162,7 +162,7 @@ fn failures_leave_the_old_file() {
         let lock = fs::File::options().read(true).write(true).share_mode(0).open(&src).unwrap();
         let o = Mutex::new(Outcome::default());
         let ui = script(None, Answer::Skip);
-        let j = Job { act, ui: &ui, live: &Live::default(), out: &o, picks: HashMap::new(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
+        let j = Job { act, ui: &ui, live: &Live::default(), out: &o, picks: HashMap::new(), wrote: Default::default(), streams: Default::default(), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
         j.work(vec![Node { src: src.clone(), dst: dst.clone(), names: Names::Ask, pick: None, top: true, record: true, cross: true }]);
         drop(lock);
         assert_eq!((get(&src).unwrap(), get(&dst).unwrap()), ("new".into(), "old".into()));
@@ -539,6 +539,106 @@ fn into_a_zip() {
     assert_eq!(fs::read(&z).unwrap(), was);
     assert_eq!(get(&format!("{d}\\s\\n.txt")).unwrap(), "n");
     wipe(&d);
+}
+
+/// Moving into a zip: what was skipped must not be taken from where it was.
+#[test]
+fn skipped_on_the_way_into_a_zip() {
+    let d = dir("zipskip", false);
+    let (z, y) = (format!("{d}\\z.zip"), format!("{d}\\y.zip"));
+    zip_of(&z, &[("a.txt", "old"), ("w.txt", "old")]);
+    zip_of(&y, &[("w.txt", "w")]);
+    put(&format!("{d}\\a.txt"), "new");
+    put(&format!("{d}\\b.txt"), "b");
+    let skip = script(Some(Pick::Skip), Answer::Cancel);
+    let r = take_it(&[format!("{d}\\a.txt"), format!("{y}\\w.txt")], &z, true, &skip);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(get(&format!("{d}\\a.txt")).as_deref(), Some("new"));
+    assert_eq!(members(&y), ["w.txt"]);
+    assert_eq!(members(&z), ["a.txt", "w.txt"]);
+    // Two of one name from different places both arrive.
+    put(&format!("{d}\\e\\b.txt"), "other b");
+    let r = take_it(&[format!("{d}\\b.txt"), format!("{d}\\e\\b.txt")], &z, false, &Quiet);
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!(members(&z), ["a.txt", "b (2).txt", "b.txt", "w.txt"]);
+    wipe(&d);
+}
+
+/// "Replace all" for two files on their way to one name replaces the old one
+/// once, and never one of the two with the other.
+#[test]
+fn incoming_files_do_not_replace_each_other() {
+    for act in [Act::Copy, Act::Move] {
+        for other in [false, true] {
+            let (a, b) = (dir("twin", false), dir("twinto", other));
+            put(&format!(r"{a}\1\x.txt"), "one");
+            put(&format!(r"{a}\2\x.txt"), "two");
+            put(&format!(r"{b}\x.txt"), "old");
+            let all = [format!(r"{a}\1\x.txt"), format!(r"{a}\2\x.txt")];
+            let items: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+            let r = go(act, &items, &b, &script(Some(Pick::Replace), Answer::Cancel));
+            assert!(r.error.is_none(), "{:?}", r.error);
+            let mut got: Vec<_> = tree(&b).into_values().flatten().collect();
+            got.sort();
+            assert_eq!(got, ["one", "two"], "{act:?} {other}");
+            wipe(&b);
+            // Each file gets its own answer.
+            let b = dir("twinto", other);
+            put(&format!(r"{a}\1\x.txt"), "one");
+            put(&format!(r"{a}\2\x.txt"), "two");
+            put(&format!(r"{b}\x.txt"), "old");
+            let ui = Script { pick: Box::new(|c| Some(if c.src.path.contains(r"\1\") { Pick::Replace } else { Pick::Skip })), answer: Answer::Cancel, yes: true, asked: Default::default() };
+            go(act, &items, &b, &ui);
+            assert_eq!(tree(&b).into_values().flatten().collect::<Vec<_>>(), ["one"]);
+            assert_eq!(get(&all[1]).as_deref(), Some("two"));
+            wipe(&a);
+            wipe(&b);
+        }
+    }
+}
+
+/// Data kept beside the contents goes along, also that of folders, and is not
+/// lost without asking.
+#[test]
+fn extra_data_goes_along() {
+    for other in [false, true] {
+        let (a, b) = (dir("ads", false), dir("adsto", other));
+        put(&format!(r"{a}\d\f.txt"), "f");
+        fs::write(long(&format!(r"{a}\d\f.txt:note")), "on file").unwrap();
+        fs::write(long(&format!(r"{a}\d:note")), "on folder").unwrap();
+        assert_eq!(streams(&format!(r"{a}\d")), [":note:$DATA"]);
+        assert_eq!(streams(&format!(r"{a}\d\f.txt")), [":note:$DATA"]);
+        let r = go(Act::Copy, &[&format!(r"{a}\d")], &b, &Quiet);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        assert_eq!(get(&format!(r"{b}\d:note")).as_deref(), Some("on folder"));
+        assert_eq!(get(&format!(r"{b}\d\f.txt:note")).as_deref(), Some("on file"));
+        // A drive that cannot keep it: "no" leaves everything where it was.
+        for yes in [false, true] {
+            let ui = Script { yes, ..script(None, Answer::Cancel) };
+            let o = Mutex::new(Outcome::default());
+            let to = format!(r"{b}\{yes}");
+            let j = Job { act: Act::Move, ui: &ui, live: &Live::default(), out: &o, picks: HashMap::new(), wrote: Default::default(), streams: Mutex::new([(b.clone(), false), (to.clone(), false)].into()), memory: Default::default(), big: Mutex::new(()), serial: AtomicU64::new(0) };
+            j.work(vec![Node { src: format!(r"{a}\d"), dst: to.clone(), names: Names::Ask, pick: None, top: true, record: true, cross: true }]);
+            assert_eq!((meta(&to).is_ok(), meta(&format!(r"{a}\d\f.txt")).is_ok()), (yes, !yes));
+        }
+        wipe(&a);
+        wipe(&b);
+    }
+}
+
+/// A rename that needs administrator rights must still never merge folders.
+#[test]
+fn helper_keeps_the_rules_for_names() {
+    let a = dir("helpname", false);
+    put(&format!(r"{a}\one\f.txt"), "1");
+    put(&format!(r"{a}\two\g.txt"), "2");
+    let t = |names, pick| (Act::Move, Task { src: format!(r"{a}\one"), dst: format!(r"{a}\two"), names, pick });
+    assert!(run_alone(&helper_args(&[t(Names::Rename, Some(Pick::Skip))])));
+    assert_eq!(get(&format!(r"{a}\one\f.txt")).as_deref(), Some("1"));
+    assert!(run_alone(&helper_args(&[t(Names::Rename, Some(Pick::Both))])));
+    assert_eq!(get(&format!(r"{a}\two (2)\f.txt")).as_deref(), Some("1"));
+    assert!(meta(&format!(r"{a}\two\f.txt")).is_err());
+    wipe(&a);
 }
 
 #[test]

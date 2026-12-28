@@ -55,6 +55,25 @@ impl Query {
     pub fn reads_files(&self) -> bool {
         self.any.iter().flatten().any(|t| matches!(t.1, Test::Content(_)))
     }
+    /// The words that an index can look for inside files. None where that makes
+    /// no sense: with OR, NOT, wildcards, or nothing but filters.
+    pub fn words(&self) -> Option<Vec<String>> {
+        let [all] = &self.any[..] else { return None };
+        let v: Vec<String> = all.iter().filter_map(|(not, t)| match t {
+            Test::Name(n) => Some((!not && n.len() > 1 && !n.iter().any(|c| matches!(c, '*' | '?')) && n.iter().any(|c| c.is_alphanumeric())).then(|| n.iter().collect())),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        (!v.is_empty() && !self.reads_files()).then_some(v)
+    }
+    /// All filters hold, but not every word is in the name.
+    pub fn only_inside(&self, low: &[char], e: &Entry) -> bool {
+        let none = || String::new();
+        let ok = |t: &(bool, Test)| t.0 != holds(&t.1, low, e, &none);
+        self.any.first().is_some_and(|all| {
+            let (names, rest): (Vec<_>, Vec<_>) = all.iter().partition(|t| matches!(t.1, Test::Name(_)));
+            rest.into_iter().all(ok) && !names.into_iter().all(ok)
+        })
+    }
     /// `low` is the name in lower case. `path` is asked only for content.
     pub fn hit(&self, low: &[char], e: &Entry, path: &dyn Fn() -> String) -> bool {
         self.any.is_empty() || self.any.iter().any(|all| {
@@ -116,6 +135,43 @@ fn find(hay: &[u8], w: &[u8]) -> bool {
         at += p + 1;
     }
     false
+}
+
+/// The same search with another value for a filter, or without that filter if
+/// it had this value already.
+pub fn with(text: &str, key: &str, value: &str) -> String {
+    let (mut parts, mut quoted) = (vec![String::new()], false);
+    for c in text.chars() {
+        quoted ^= c == '"';
+        if c.is_whitespace() && !quoted {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().unwrap().push(c);
+        }
+    }
+    let new = if value.contains(' ') { format!("{key}:\"{value}\"") } else { format!("{key}:{value}") };
+    let had = parts.iter().any(|p| p.eq_ignore_ascii_case(&new));
+    parts.retain(|p| !p.is_empty() && !p.to_lowercase().starts_with(&format!("{key}:")));
+    if !had {
+        parts.push(new);
+    }
+    parts.join(" ")
+}
+/// Whether a filter has this value.
+pub fn has(text: &str, key: &str, value: &str) -> bool {
+    with(text, key, value).len() < text.trim().len()
+}
+/// Look for the words inside files instead of in their names, or the reverse.
+pub fn inside_out(text: &str) -> String {
+    let v = words(text);
+    match v.iter().position(|w| w.starts_with("content:")) {
+        Some(_) => v.iter().map(|w| w.strip_prefix("content:").unwrap_or(w).to_string()).collect::<Vec<_>>().join(" "),
+        None => {
+            let (keep, plain): (Vec<String>, Vec<String>) = v.into_iter().partition(|w| w.contains(':'));
+            let c = if plain.is_empty() { vec![] } else { vec![format!("content:\"{}\"", plain.join(" "))] };
+            c.into_iter().chain(keep).collect::<Vec<_>>().join(" ")
+        }
+    }
 }
 
 /// Split at spaces outside quotes. The quotes themselves go.
@@ -195,12 +251,26 @@ fn size(v: &str) -> Option<(u64, u64)> {
 }
 
 /// Days since 1601-01-01 for a calendar date.
-fn day(y: i64, m: i64, d: i64) -> i64 {
+pub fn day(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 584_694
+}
+/// The first day of the week that day `n` is in. `first`: 0 for Monday to 6 for Sunday.
+pub fn week_of(n: i64, first: i64) -> i64 {
+    n - (n - first).rem_euclid(7) // 1601-01-01 was a Monday
+}
+/// The day a week starts on in this user's region.
+pub fn first_day() -> i64 {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
+    static DAY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *DAY.get_or_init(|| {
+        let mut b = [0u16; 4];
+        let n = unsafe { GetLocaleInfoEx(windows_core::PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut b)) };
+        if n > 0 && (48..=54).contains(&b[0]) { b[0] as i64 - 48 } else { 6 }
+    })
 }
 /// Year and month of a day number.
 pub fn month_of(n: i64) -> (i64, i64) {
@@ -217,7 +287,7 @@ fn date(v: &str) -> Option<(i64, i64)> {
     let ft = |d: i64| d * DAY - off;
     let now = (now_filetime() + off).div_euclid(DAY);
     let (y, m) = month_of(now);
-    let week = now - (now + 1).rem_euclid(7); // weeks start on Sunday
+    let week = week_of(now, first_day());
     let next = |y: i64, m: i64| if m == 12 { day(y + 1, 1, 1) } else { day(y, m + 1, 1) };
     let (a, b) = match v.replace([' ', '-', '_'], "").as_str() {
         "today" => (now, now + 1),
@@ -286,6 +356,21 @@ mod tests {
         assert!(hit("kind:folder", "x", dir) && !hit("size:empty", "x", dir));
         // Not a filter, so part of a name.
         assert!(!hit("size:big", "x", e) && !hit("foo:bar", "x", e));
+    }
+    #[test]
+    fn filters_are_put_in_and_taken_out() {
+        assert_eq!(with("cat", "size", "large"), "cat size:large");
+        assert_eq!(with("cat size:large", "size", "tiny"), "cat size:tiny");
+        assert_eq!(with("cat size:large", "size", "large"), "cat");
+        assert_eq!(with("\"my cat\"", "date", "this week"), "\"my cat\" date:\"this week\"");
+        assert!(has("cat date:\"this week\"", "date", "this week") && !has("cat date:today", "date", "this week") && !has("cat", "size", "tiny"));
+        assert_eq!(inside_out("black cat kind:docs"), "content:\"black cat\" kind:docs");
+        assert_eq!(inside_out("content:\"black cat\" kind:docs"), "black cat kind:docs");
+        assert_eq!(Query::new("black cat kind:docs").words(), Some(vec!["black".into(), "cat".into()]));
+        assert!(["*.txt", "a OR b", "NOT cat", "size:tiny", "x"].iter().all(|q| Query::new(q).words().is_none()));
+        let (q, e) = (Query::new("cat ext:txt"), Entry::default());
+        let low = |s: &str| s.chars().collect::<Vec<_>>();
+        assert!(q.only_inside(&low("a.txt"), &e) && !q.only_inside(&low("cat.txt"), &e) && !q.only_inside(&low("a.png"), &e));
     }
     #[test]
     fn dates_and_days() {

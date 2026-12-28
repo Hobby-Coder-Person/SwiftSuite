@@ -285,6 +285,17 @@ struct Key<'a> {
     idx: u32,
 }
 
+/// What an item is sorted by, where its entry says so itself.
+pub fn sort_value(e: &Entry, by: SortBy, in_sync_root: bool) -> Option<u64> {
+    Some(match by {
+        SortBy::Modified => e.modified as u64,
+        SortBy::Created => e.created as u64,
+        SortBy::Size => e.size,
+        SortBy::Status => crate::cloud::state(e.attrs, e.tag, in_sync_root) as u64,
+        SortBy::Name | SortBy::Type | SortBy::Prop(_) => return None,
+    })
+}
+
 /// Sort indices the way Explorer does: folders first, then the column, ties by
 /// name. Descending flips the column and, as in Explorer, puts folders last.
 pub fn sort(l: &Listing, idx: &mut [u32], by: SortBy, desc: bool, type_rank: &(dyn Fn(usize) -> u64 + Sync), in_sync_root: bool) {
@@ -323,11 +334,7 @@ pub fn sort(l: &Listing, idx: &mut [u32], by: SortBy, desc: bool, type_rank: &(d
                     p[..n].copy_from_slice(&name[..n]);
                     let num = match by {
                         SortBy::Name => 0,
-                        SortBy::Modified => e.modified as u64,
-                        SortBy::Created => e.created as u64,
-                        SortBy::Size => e.size,
-                        SortBy::Type | SortBy::Prop(_) => type_rank(i as usize),
-                        SortBy::Status => crate::cloud::state(e.attrs, e.tag, in_sync_root) as u64,
+                        _ => sort_value(e, by, in_sync_root).unwrap_or_else(|| type_rank(i as usize)),
                     };
                     Key { group: !e.is_dir() as u8, num, prefix: u64::from_be_bytes(p), name, idx: i }
                 }).collect();
