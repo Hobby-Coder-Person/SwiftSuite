@@ -6,15 +6,16 @@ folder of its own here and works without the others.
 | App | In place of | State |
 |---|---|---|
 | [SwiftExplorer](SwiftExplorer) | File Explorer | 0.1: usable, still being tested |
+| [SwiftDrive](SwiftDrive) | OneDrive's sync program (personal accounts) | 0.1: experimental, keep a backup |
 
-SwiftDrive, a OneDrive sync program that SwiftExplorer already works with, is to
-follow.
+SwiftExplorer shows more about a synced folder when SwiftDrive is there.
 
 ## Build
 
 You need Windows 11, [Rust](https://rustup.rs) and the Visual Studio C++ build tools.
 
     cargo build --release -p swiftexplorer
+    cargo build --release -p swiftdrive
 
 The programs end up in `target\release`. Each app's README says how to use it.
 
