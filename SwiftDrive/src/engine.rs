@@ -911,6 +911,9 @@ impl Engine {
         if let Job::Upload { fid, .. } = &j {
             self.busy_fid.insert(*fid);
         }
+        // Another try was already put off once. At the end of a long queue it would wait for hours,
+        // and all that is in a folder with it.
+        let first = first || !j.large() && self.tries.contains_key(&j.rel().to_lowercase());
         let mut q = self.sh.jobs.lock().unwrap();
         if first {
             q.push_front(j)
@@ -1558,16 +1561,20 @@ impl Engine {
     }
 
     fn failed(&mut self, j: &Job, e: &Error) {
+        let lasting = self.tries.get(&j.rel().to_lowercase()).is_some_and(|n| *n > 3);
         match e {
             // Somebody else changed the same thing first: get the news, then decide again.
             Error::Http { status: 404 | 409 | 412, .. } => self.sh.poke(),
             Error::Http { status: 507, .. } => self.problem(j.rel(), "does not fit: your OneDrive is full"),
+            // OneDrive now and then refuses what it accepts a moment later.
             Error::Http { code, status } => {
-                self.problem(j.rel(), &format!("was refused by OneDrive ({status} {code})"))
+                if lasting {
+                    self.problem(j.rel(), &format!("was refused by OneDrive ({status} {code})"))
+                }
             }
             Error::Net(s) | Error::Auth(s) => self.sh.status.lock().unwrap().error = s.clone(),
             Error::Local(s) => {
-                if self.tries.get(&j.rel().to_lowercase()).is_some_and(|n| *n > 3) {
+                if lasting {
                     self.problem(j.rel(), s)
                 }
             }

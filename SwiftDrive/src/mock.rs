@@ -59,6 +59,8 @@ pub struct Mock {
     pub speed: AtomicUsize,
     /// Seconds to wait that go with a made-up failure.
     pub retry_after: AtomicUsize,
+    /// Refuse to make a folder with this name so many times.
+    pub refuse: Mutex<(String, usize)>,
     /// Damage this many downloads.
     pub corrupt: AtomicUsize,
     drops: AtomicUsize,
@@ -532,6 +534,11 @@ impl Mock {
                 let n = v["name"].as_str().unwrap_or("").to_owned();
                 if s.child(&id, &n).is_some() {
                     return fail(409, "nameAlreadyExists");
+                }
+                let mut no = self.refuse.lock().unwrap();
+                if no.0 == n && no.1 > 0 {
+                    no.1 -= 1;
+                    return fail(400, "invalidRequest");
                 }
                 let i = s.add(&id, &n, None, time::now());
                 js(201, s.show(&i))

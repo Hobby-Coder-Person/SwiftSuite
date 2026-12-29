@@ -1452,3 +1452,72 @@ fn new_files_go_before_a_long_queue() {
     r.quiet();
     r.same();
 }
+
+/// OneDrive now and then refuses to make a folder, and does it a moment later. The next try does not
+/// wait until a long queue is through, and nobody is told of a problem.
+#[test]
+fn a_refused_folder_is_tried_again_soon() {
+    use std::os::windows::fs::{FileTimesExt, OpenOptionsExt};
+    let mut r = Rig::new("refused");
+    r.start();
+    r.quiet();
+    r.m.latency.store(100, Relaxed);
+    *r.m.refuse.lock().unwrap() = ("format".into(), 2);
+    let old = std::time::SystemTime::now() - Duration::from_secs(86400 * 30);
+    let away = r.root.parent().unwrap().join("refused_old");
+    let age = |p: &Path| {
+        let f = fs::File::options().access_mode(0x100).share_mode(7).custom_flags(0x0200_0000).open(p).unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(old).set_created(old)).unwrap()
+    };
+    fs::create_dir_all(away.join("format")).unwrap();
+    fs::write(away.join("format\\in.txt"), b"inside").unwrap();
+    age(&away.join("format\\in.txt"));
+    age(&away.join("format"));
+    for i in 0..1500 {
+        let p = away.join(format!("old{i}.txt"));
+        fs::write(&p, b"old").unwrap();
+        age(&p);
+    }
+    fs::rename(away.join("format"), r.root.join("format")).unwrap();
+    for i in 0..1500 {
+        fs::rename(away.join(format!("old{i}.txt")), r.root.join(format!("old{i}.txt"))).unwrap();
+    }
+    fs::remove_dir(&away).unwrap();
+    let t = Instant::now();
+    loop {
+        assert!(r.h().shared.status.lock().unwrap().problems.is_empty(), "a passing refusal is no problem");
+        let m = r.m.s.lock().unwrap().tree();
+        if m.contains_key("format") {
+            let n = m.keys().filter(|k| k.starts_with("old")).count();
+            assert!(n < 1200, "it waited for the queue: {n}");
+            break;
+        }
+        drop(m);
+        assert!(t.elapsed() < Duration::from_secs(20), "the folder was never made");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(r.m.refuse.lock().unwrap().1, 0);
+    r.m.latency.store(0, Relaxed);
+    r.same();
+}
+
+/// What OneDrive keeps refusing is shown, and goes through once it is accepted after all.
+#[test]
+fn a_lasting_refusal_is_shown() {
+    let mut r = Rig::new("refused_long");
+    r.start();
+    r.quiet();
+    *r.m.refuse.lock().unwrap() = ("never".into(), usize::MAX);
+    r.put("never\\in.txt", b"inside");
+    let problems = |r: &Rig| r.h().shared.status.lock().unwrap().problems.clone();
+    let t = Instant::now();
+    while problems(&r).is_empty() {
+        assert!(t.elapsed() < Duration::from_secs(40), "nobody was told");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(problems(&r)["never"].contains("refused"));
+    r.m.refuse.lock().unwrap().1 = 0;
+    r.h().ask(Cmd::Sync);
+    r.same();
+    assert!(problems(&r).is_empty());
+}
