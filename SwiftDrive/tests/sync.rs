@@ -1521,3 +1521,326 @@ fn a_lasting_refusal_is_shown() {
     r.same();
     assert!(problems(&r).is_empty());
 }
+
+/// A folder takes the name of another one, whose contents were moved into it before.
+#[test]
+fn a_folder_takes_the_place_of_another() {
+    let mut r = Rig::new("place");
+    let (a, b) = (r.add(ROOT, "a", None), r.add(ROOT, "b", None));
+    r.add(&a, "x.txt", Some(b"x"));
+    let d = r.add(&b, "d", None);
+    r.add(&d, "in.txt", Some(b"inside"));
+    r.start();
+    r.quiet();
+    let at = |p: &str| r.root.join(p);
+    fs::rename(at("b\\d"), at("a\\d")).unwrap();
+    fs::remove_dir(at("b")).unwrap();
+    fs::rename(at("a"), at("b")).unwrap();
+    fs::write(at("b\\new.txt"), b"new").unwrap();
+    r.same();
+    assert_eq!(r.cloud("b"), a);
+    assert_eq!(r.cloud("b/d"), d, "moved, not sent again");
+    assert_eq!(r.m.s.lock().unwrap().tree().len(), 5);
+}
+
+/// The same, while the cloud deletes the folder that had the name before. That is no reason to touch the new one.
+#[test]
+fn a_deletion_does_not_hit_what_took_the_place() {
+    let mut r = Rig::new("place_deleted");
+    let (a, b) = (r.add(ROOT, "a", None), r.add(ROOT, "b", None));
+    r.add(&a, "x.txt", Some(b"x"));
+    let f = r.add(ROOT, "f.txt", Some(b"first"));
+    r.add(ROOT, "g.txt", Some(b"second"));
+    r.start();
+    r.quiet();
+    r.stop();
+    fs::remove_dir(r.root.join("b")).unwrap();
+    fs::rename(r.root.join("a"), r.root.join("b")).unwrap();
+    fs::rename(r.root.join("g.txt"), r.root.join("f.txt")).unwrap();
+    r.m.s.lock().unwrap().delete(&b);
+    r.m.s.lock().unwrap().delete(&f);
+    r.start();
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m.keys().collect::<Vec<_>>(), ["b", "b\\x.txt", "f.txt"]);
+    assert_eq!(m["f.txt"].as_ref().unwrap().to_vec(), b"second");
+}
+
+/// Two online-only files, and two folders, change names with each other. With SwiftDrive running and without.
+#[test]
+fn names_are_swapped() {
+    for running in [true, false] {
+        let mut r = Rig::new(&format!("swap_{running}"));
+        let (f, g) = (r.add(ROOT, "f.txt", Some(b"first")), r.add(ROOT, "g.txt", Some(b"second one")));
+        let (a, b) = (r.add(ROOT, "a", None), r.add(ROOT, "b", None));
+        r.add(&a, "in_a.txt", Some(b"in a"));
+        r.add(&b, "in_b.txt", Some(b"in b"));
+        r.add(&a, "both.txt", Some(b"both, a"));
+        r.add(&b, "both.txt", Some(b"both, from b"));
+        r.start();
+        r.quiet();
+        if !running {
+            r.stop()
+        }
+        let away = r.root.join("away");
+        for (x, y) in [("f.txt", "g.txt"), ("a", "b")] {
+            fs::rename(r.root.join(x), &away).unwrap();
+            fs::rename(r.root.join(y), r.root.join(x)).unwrap();
+            fs::rename(&away, r.root.join(y)).unwrap();
+        }
+        if !running {
+            r.start()
+        }
+        r.same();
+        let m = r.m.s.lock().unwrap().tree();
+        let text = |k: &str| String::from_utf8(m[k].as_ref().unwrap().to_vec()).unwrap();
+        assert_eq!((text("f.txt"), text("g.txt")), ("second one".into(), "first".into()));
+        assert_eq!((text("b\\in_a.txt"), text("a\\in_b.txt")), ("in a".into(), "in b".into()));
+        assert_eq!((text("b\\both.txt"), text("a\\both.txt")), ("both, a".into(), "both, from b".into()));
+        assert_eq!(m.len(), 8, "{:?}", m.keys());
+        drop(m);
+        assert_eq!([r.cloud("g.txt"), r.cloud("f.txt"), r.cloud("b"), r.cloud("a")], [f, g, a, b], "sent again");
+    }
+}
+
+/// The cloud deletes a folder into which online-only things were just moved here. They were not deleted.
+#[test]
+fn what_was_moved_into_a_deleted_folder_stays() {
+    let mut r = Rig::new("moved_into_deleted");
+    let d = r.add(ROOT, "d", None);
+    r.add(&d, "old.txt", Some(b"old"));
+    r.add(ROOT, "x.txt", Some(b"x"));
+    let e = r.add(ROOT, "e", None);
+    r.add(&e, "y.txt", Some(b"y"));
+    r.start();
+    r.quiet();
+    r.stop();
+    fs::rename(r.root.join("x.txt"), r.root.join("d\\x.txt")).unwrap();
+    fs::rename(r.root.join("e"), r.root.join("d\\e")).unwrap();
+    r.m.s.lock().unwrap().delete(&d);
+    r.start();
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m.keys().collect::<Vec<_>>(), ["d", "d\\e", "d\\e\\y.txt", "d\\x.txt"]);
+}
+
+/// Another file takes the name of one that gets new content in the cloud at the same time.
+#[test]
+fn new_content_does_not_hit_what_took_the_place() {
+    let mut r = Rig::new("place_edited");
+    let f = r.add(ROOT, "f.txt", Some(b"first"));
+    let g = r.add(ROOT, "g.txt", Some(b"second one"));
+    r.start();
+    r.quiet();
+    r.stop();
+    fs::rename(r.root.join("f.txt"), r.root.join("moved.txt")).unwrap();
+    fs::rename(r.root.join("g.txt"), r.root.join("f.txt")).unwrap();
+    r.m.s.lock().unwrap().write(&f, b"first, newer".to_vec());
+    r.start();
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m.keys().collect::<Vec<_>>(), ["f.txt", "moved.txt"]);
+    assert_eq!(m["moved.txt"].as_ref().unwrap().to_vec(), b"first, newer");
+    assert_eq!(m["f.txt"].as_ref().unwrap().to_vec(), b"second one");
+    drop(m);
+    assert_eq!([r.cloud("moved.txt"), r.cloud("f.txt")], [f, g]);
+}
+
+/// The old file is kept under another name, and a new one is written in its place.
+#[test]
+fn an_old_version_is_kept_under_another_name() {
+    let mut r = Rig::new("old_kept");
+    let f = r.add(ROOT, "f.txt", Some(b"the old text"));
+    r.start();
+    r.quiet();
+    for i in 0..5 {
+        fs::rename(r.root.join("f.txt"), r.root.join(format!("old{i}.txt"))).unwrap();
+        fs::write(r.root.join("f.txt"), format!("text {i}")).unwrap();
+        std::thread::sleep(Duration::from_millis(i * 60));
+    }
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m["old0.txt"].as_ref().unwrap().to_vec(), b"the old text");
+    assert_eq!(m["old4.txt"].as_ref().unwrap().to_vec(), b"text 3");
+    assert_eq!(m["f.txt"].as_ref().unwrap().to_vec(), b"text 4");
+    assert_eq!(m.len(), 6);
+    drop(m);
+    assert_eq!(r.cloud("old0.txt"), f);
+}
+
+/// A program writes to a file just before it is marked as in sync. That must not hide the change.
+#[test]
+fn a_mark_does_not_hide_a_change() {
+    let mut r = Rig::new("late_mark");
+    for n in ["same.txt", "other.txt", "longer.txt"] {
+        r.add(ROOT, n, Some(b"cloud"));
+    }
+    r.start();
+    r.quiet();
+    r.h().shared.pause(true);
+    let marked = |n: &str, d: &[u8]| {
+        let p = r.root.join(n);
+        fs::read(&p).unwrap();
+        let was = cf::stat(&p).unwrap();
+        fs::write(&p, d).unwrap();
+        cf::mark_unchanged(&cf::open_meta(&p, true).unwrap(), &was).unwrap();
+        cf::stat(&p).unwrap().in_sync()
+    };
+    assert!(!marked("same.txt", b"local"));
+    assert!(!marked("longer.txt", b"local, longer"));
+    let p = r.root.join("other.txt");
+    let was = cf::stat(&p).unwrap();
+    cf::mark_unchanged(&cf::open_meta(&p, true).unwrap(), &was).unwrap();
+    assert!(cf::stat(&p).unwrap().in_sync());
+    r.h().shared.pause(false);
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m["same.txt"].as_ref().unwrap().to_vec(), b"local");
+    assert_eq!(m["longer.txt"].as_ref().unwrap().to_vec(), b"local, longer");
+}
+
+/// Files are deleted here while the cloud gives them other names. Nothing may stay behind that cannot be opened.
+#[test]
+fn deleted_here_while_renamed_there() {
+    let mut r = Rig::new("ghosts");
+    let ids: Vec<_> = (0..8).map(|i| r.add(ROOT, &format!("f{i}.txt"), Some(b"text"))).collect();
+    r.start();
+    r.quiet();
+    r.m.latency.store(700, Relaxed);
+    for (i, id) in ids.iter().enumerate() {
+        fs::remove_file(r.root.join(format!("f{i}.txt"))).unwrap();
+        std::thread::sleep(Duration::from_millis(550));
+        let mut s = r.m.s.lock().unwrap();
+        if !s.nodes[id].gone {
+            s.rename(id, ROOT, &format!("new{i}.txt"))
+        }
+    }
+    r.m.latency.store(0, Relaxed);
+    r.same();
+}
+
+/// The cloud renames a file while the last step of its upload is under way, and it is deleted here.
+#[test]
+fn renamed_there_before_the_upload_ends() {
+    let mut r = Rig::new("late_rename");
+    r.start();
+    r.quiet();
+    r.m.latency.store(300, Relaxed);
+    for (i, delete) in [(0, true), (1, false), (2, true), (3, false)] {
+        let (name, new) = (format!("f{i}.txt"), format!("new{i}.txt"));
+        r.put(&name, b"text");
+        let t = Instant::now();
+        let id = loop {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            if let Some(id) = r.m.s.lock().unwrap().find(&name) {
+                break id;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        r.m.s.lock().unwrap().rename(&id, ROOT, &new);
+        if delete {
+            fs::remove_file(r.root.join(&name)).unwrap()
+        }
+    }
+    r.m.latency.store(0, Relaxed);
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert!(m.contains_key("new1.txt") && m.contains_key("new3.txt"), "{:?}", m.keys());
+}
+
+/// The address for a large upload expires before its end. What was sent keeps the name taken for a while.
+#[test]
+fn an_expired_upload_starts_anew() {
+    let mut r = Rig::new("expired_upload");
+    r.start();
+    r.quiet();
+    let d = noise(25_000_000, 5);
+    r.m.expire.store(1, Relaxed);
+    r.put("large.bin", &d);
+    r.same();
+    assert_eq!(r.m.taken.lock().unwrap().len(), 1);
+    // Nothing helps for now: say so, and go on once the name is free.
+    r.m.expire.store(2, Relaxed);
+    r.put("other.bin", &d);
+    let t = Instant::now();
+    while !r.h().shared.status.lock().unwrap().problems.contains_key("other.bin") {
+        assert!(t.elapsed() < Duration::from_secs(100), "nobody was told");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    r.m.taken.lock().unwrap().clear();
+    r.h().ask(Cmd::Sync);
+    r.same();
+    assert!(r.h().shared.status.lock().unwrap().problems.is_empty());
+}
+
+/// While such an upload starts anew, somebody else writes to the file it left. Both are kept.
+#[test]
+fn an_upload_started_anew_replaces_nothing() {
+    let mut r = Rig::new("expired_taken");
+    r.start();
+    r.quiet();
+    let d = noise(35_000_000, 6);
+    r.m.expire.store(1, Relaxed);
+    r.m.speed.store(8 << 20, Relaxed);
+    r.put("large.bin", &d);
+    let t = Instant::now();
+    // The first session expires, the second one replaces what it left.
+    let id = loop {
+        assert!(t.elapsed() < Duration::from_secs(20));
+        let s = r.m.s.lock().unwrap();
+        if s.sessions.len() == 2 {
+            break s.find("large.bin").unwrap();
+        }
+        drop(s);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    r.m.s.lock().unwrap().write(&id, b"from somebody else".to_vec());
+    r.m.speed.store(0, Relaxed);
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m.len(), 2, "{:?}", m.keys());
+    assert_eq!(m["large.bin"].as_ref().unwrap().to_vec(), b"from somebody else");
+    assert!(m.values().any(|v| v.as_ref().unwrap().to_vec() == d));
+}
+
+/// A file is in the cloud although the list of changes does not say so, as after an upload whose last
+/// answer was lost. The same file here belongs to it. Another one with its name is left alone, and shown.
+#[test]
+fn a_file_the_list_does_not_show() {
+    let mut r = Rig::new("unlisted");
+    r.start();
+    r.quiet();
+    let d = noise(12_000_000, 7);
+    let ids: Vec<_> = {
+        let mut s = r.m.s.lock().unwrap();
+        [("large.bin", &d[..]), ("small.txt", b"same"), ("other.txt", b"theirs")]
+            .map(|(n, d)| {
+                let id = s.add(ROOT, n, Some(d.to_vec()), time::now());
+                s.nodes.get_mut(&id).unwrap().seq = 0;
+                id
+            })
+            .into()
+    };
+    r.put("large.bin", &d);
+    r.put("small.txt", b"same");
+    r.put("other.txt", b"ours");
+    let t = Instant::now();
+    while !r.h().shared.status.lock().unwrap().problems.contains_key("other.txt") {
+        assert!(t.elapsed() < Duration::from_secs(60), "nobody was told");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(r.h().shared.status.lock().unwrap().problems.len(), 1);
+    assert!(r.attrs("large.bin") & cf::RECALL == 0 && cf::stat(&r.root.join("large.bin")).unwrap().in_sync());
+    assert!(cf::stat(&r.root.join("small.txt")).unwrap().in_sync());
+    assert_eq!(fs::read(r.root.join("other.txt")).unwrap(), b"ours");
+    // Once the list has it, both are kept.
+    for (id, n) in ids.iter().zip(["large.bin", "small.txt", "other.txt"]) {
+        r.m.s.lock().unwrap().rename(id, ROOT, n);
+    }
+    r.same();
+    let m = r.m.s.lock().unwrap().tree();
+    assert_eq!(m.len(), 4, "{:?}", m.keys());
+    assert_eq!(m["other.txt"].as_ref().unwrap().to_vec(), b"theirs");
+    drop(m);
+    assert_eq!([r.cloud("large.bin"), r.cloud("small.txt")], [ids[0].clone(), ids[1].clone()]);
+}

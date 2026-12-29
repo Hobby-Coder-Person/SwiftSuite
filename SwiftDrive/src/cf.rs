@@ -290,7 +290,12 @@ pub fn mark(f: &File, details: Option<&Item>, id: Option<&str>) -> io::Result<()
                 id.map(|s| s.as_ptr() as _),
                 id.map_or(0, |s| s.len() as u32),
                 None,
-                CF_UPDATE_FLAG_MARK_IN_SYNC,
+                // New details are for a file nobody has changed here. Windows makes sure of that.
+                if m.is_some() {
+                    CF_UPDATE_FLAG_MARK_IN_SYNC | CF_UPDATE_FLAG_VERIFY_IN_SYNC
+                } else {
+                    CF_UPDATE_FLAG_MARK_IN_SYNC
+                },
                 None,
                 None,
             )
@@ -298,6 +303,18 @@ pub fn mark(f: &File, details: Option<&Item>, id: Option<&str>) -> io::Result<()
         .map_err(err);
     }
     unsafe { CfSetInSyncState(h(f), CF_IN_SYNC_STATE_IN_SYNC, CF_SET_IN_SYNC_FLAG_NONE, None) }.map_err(err)
+}
+
+/// Mark something in sync that was so when it looked like `was`, and has only been renamed since.
+/// A program may write to it just before the mark is set, which would hide that for good. So look
+/// again afterwards: whatever is written later clears the mark by itself.
+pub fn mark_unchanged(f: &File, was: &Stat) -> io::Result<()> {
+    mark(f, None, None)?;
+    let now = stat_file(f)?;
+    if was.dir() || now.size == was.size && now.mtime == was.mtime && amounts(f).is_some_and(|a| a.1 == 0) {
+        return Ok(());
+    }
+    unsafe { CfSetInSyncState(h(f), CF_IN_SYNC_STATE_NOT_IN_SYNC, CF_SET_IN_SYNC_FLAG_NONE, None) }.map_err(err)
 }
 
 /// Mark a file in sync whose content was read through `f` when it looked like `was`.

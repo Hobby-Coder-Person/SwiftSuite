@@ -345,10 +345,11 @@ impl Graph {
                     let text = r.body_mut().read_to_string().unwrap_or_default();
                     let v = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default();
                     let code = v["error"]["code"].as_str().unwrap_or_default().to_owned();
-                    if matches!(st, 400 | 403) {
+                    if matches!(st, 400 | 403) || st == 409 && url.ends_with("/createUploadSession") {
                         crate::log(format!("The service answered {st} to a {method}: {}", v["error"]))
                     }
-                    let e = if st == 401 { Error::Auth(code) } else { Error::Http { status: st, code } };
+                    // Without our sign-in, it is the address that has expired.
+                    let e = if st == 401 && auth { Error::Auth(code) } else { Error::Http { status: st, code } };
                     if !matches!(st, 408 | 429 | 500 | 502 | 503 | 504 | 509) {
                         return Err(e);
                     }

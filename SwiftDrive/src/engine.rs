@@ -352,6 +352,7 @@ pub fn start(cfg: Config, graph: Arc<Graph>, dbfile: &Path) -> Result<Handle, St
         again: Default::default(),
         waiting: Default::default(),
         tries: Default::default(),
+        followed: Default::default(),
         deletes: Default::default(),
         delete_at: Instant::now(),
         approved: false,
@@ -472,7 +473,10 @@ fn perform(sh: &Shared, tx: &Sender<Msg>, job: &Job) -> Res<Out> {
             Ok(Out::Item(r.into(), ok.is_ok()))
         }
         Job::Upload { rel, parent, name, base, resume, .. } => {
-            upload(sh, tx, &path, rel, parent, name, base.as_ref(), resume.as_deref())
+            match upload(sh, tx, &path, rel, parent, name, base.as_ref(), resume.as_deref()) {
+                Err(e) if e.status() == 409 && base.is_none() => same_there(g, &path, rel, parent, name)?.ok_or(e),
+                r => r,
+            }
         }
         Job::Move { item, parent, name, replace, .. } => {
             if let Some(old) = replace {
@@ -597,14 +601,31 @@ fn upload(
         (url, pos) = (u.into(), p);
     }
     if url.is_empty() {
-        url = g.session(&t, st.mtime, st.ctime)?;
+        url = match g.session(&t, st.mtime, st.ctime) {
+            // The service makes an empty file as soon as an upload begins. An address is good for a limited time,
+            // and when it has expired before the end, that file stays, and is in the way.
+            Err(e) if e.status() == 409 && base.is_none() && resume.is_some() => {
+                let left = g.child(parent, name)?;
+                if left.file.is_none() || left.size != 0 {
+                    return Err(e);
+                }
+                log(format!("{rel}: its upload expired before the end; starting anew"));
+                g.session(&Target::Replace { id: &left.id, etag: &left.e_tag }, st.mtime, st.ctime)?
+            }
+            r => r?,
+        };
         let _ = tx.send(Msg::Session { rel: rel.into(), url: url.clone(), size: st.size, mtime: st.mtime });
     }
     // Our handle keeps a deleted file alive, along with its space on the disk: look after it.
     let (eye, at, root, size) = (f.try_clone()?, path.to_owned(), sh.cfg.root.clone(), st.size);
     *shown.1.over.lock().unwrap() =
         Some(Box::new(move || cf::stat_file(&eye).is_ok_and(|s| s.size != size) || cf::left(&eye, &at, &root)));
-    let r = send_parts(sh, &mut f, &url, pos, st.size, &shown.1);
+    // Somebody may have put something into that file since. It is not to be replaced.
+    let free = || base.is_some() || !matches!(g.child(parent, name), Ok(r) if r.size > 0 || r.file.is_none());
+    let r = send_parts(sh, &mut f, &url, pos, st.size, &shown.1, &free);
+    if matches!(&r, Err(e) if e.status() == 409) {
+        let _ = g.end_session(&url);
+    }
     if shown.1.ended.load(Relaxed) && r.is_err() {
         *shown.1.over.lock().unwrap() = None;
         drop((f, shown));
@@ -616,7 +637,44 @@ fn upload(
 }
 
 /// The pieces of a large file from `pos` on. Gives the finished item and the hash of what was sent.
-fn send_parts(sh: &Shared, f: &mut File, url: &str, mut pos: i64, size: i64, to: &Move) -> Res<(Remote, [u8; 20])> {
+/// The name of a new file is taken in the cloud. Mostly the list of changes is about to say by what.
+/// But it may be this very file, sent in full before the last answer was lost.
+fn same_there(g: &Graph, path: &Path, rel: &str, parent: &str, name: &str) -> Res<Option<Out>> {
+    let r = match g.child(parent, name) {
+        Ok(r) => r,
+        Err(e) => {
+            log(format!("{rel}: its name is taken, but asking by what: {e}"));
+            return Ok(None);
+        }
+    };
+    let mut f = open_data(path)?;
+    let (usn, st) = (cf::usn(&f), cf::stat_file(&f)?);
+    let hash = r.hash();
+    log(format!(
+        "{rel}: its name is taken by a {} of {} bytes, {} a hash, from {}; here it has {} bytes",
+        if r.file.is_some() { "file" } else { "folder or something else" },
+        r.size,
+        if hash.is_some() { "with" } else { "without" },
+        r.file_system_info.created_date_time,
+        st.size
+    ));
+    if r.file.is_none() || r.size != st.size || hash.is_none() || hash.as_deref() != Some(&hash_file(&mut f)?) {
+        return Ok(None);
+    }
+    let ok = cf::settle(&f, &st, usn, &r.id).is_ok();
+    Ok(Some(Out::Item(r.into(), ok)))
+}
+
+/// `free` is asked before the last part, with which the file appears in the cloud.
+fn send_parts(
+    sh: &Shared,
+    f: &mut File,
+    url: &str,
+    mut pos: i64,
+    size: i64,
+    to: &Move,
+    free: &dyn Fn() -> bool,
+) -> Res<(Remote, [u8; 20])> {
     let g = &sh.graph;
     let mut h = QuickXor::default();
     let mut b = vec![0; FRAGMENT];
@@ -642,6 +700,9 @@ fn send_parts(sh: &Shared, f: &mut File, url: &str, mut pos: i64, size: i64, to:
             return Err(Error::Local("the file changed while it was read".into()));
         }
         h.update(&b[..n]);
+        if pos + n as i64 == size && !free() {
+            return Err(Error::Http { status: 409, code: "nameAlreadyExists".into() });
+        }
         let mut from = 0;
         loop {
             match g.fragment(url, pos + from as i64, &b[from..n], size, to) {
@@ -735,6 +796,9 @@ struct Engine {
     /// Children waiting for their folder to exist in the cloud.
     waiting: HashMap<String, Vec<String>>,
     tries: HashMap<String, u32>,
+    /// What was found missing at one path (the first) and seen at another (the key, in lower case), with
+    /// its file number. Should it be gone from there too, the search goes on where the cloud has it.
+    followed: HashMap<String, (String, i64)>,
     deletes: Vec<i64>,
     delete_at: Instant,
     approved: bool,
@@ -913,7 +977,10 @@ impl Engine {
         }
         // Another try was already put off once. At the end of a long queue it would wait for hours,
         // and all that is in a folder with it.
-        let first = first || !j.large() && self.tries.contains_key(&j.rel().to_lowercase());
+        // And an upload that was interrupted has to end before its address expires.
+        let first = first
+            || matches!(&j, Job::Upload { resume: Some(_), .. })
+            || !j.large() && self.tries.contains_key(&j.rel().to_lowercase());
         let mut q = self.sh.jobs.lock().unwrap();
         if first {
             q.push_front(j)
@@ -1124,7 +1191,13 @@ impl Engine {
                 cf::stat(&path).map(|s| (s.cloud(), s.in_sync(), s.size)).ok()
             )
         });
-        let st = match cf::stat(&path) {
+        let st = cf::stat(&path);
+        if self.followed.get(&low).is_some_and(|f| !st.as_ref().is_ok_and(|s| s.fid == f.1))
+            && let Some((from, _)) = self.followed.remove(&low)
+        {
+            self.soon(&from)
+        }
+        let st = match st {
             Ok(s) => s,
             Err(e) if missing(&e) => {
                 self.sh.status.lock().unwrap().problems.remove(rel);
@@ -1135,6 +1208,7 @@ impl Engine {
                     // Moved, and the new place has a name we sync: that path tells the rest.
                     Some(to) if !rules::ignored(leaf(&to)) => {
                         if to != rel {
+                            self.followed.insert(to.to_lowercase(), (rel.into(), i.fid));
                             self.soon(&to)
                         }
                     }
@@ -1170,6 +1244,26 @@ impl Engine {
             self.soon(up);
             return Ok(());
         };
+        let (dir, known) = match self.in_place_of(up, &dir)? {
+            // Another folder has just taken this one's name, and the cloud does not know yet. What is
+            // in it belongs to it, not to the one that had the name before.
+            Some(d) if self.sh.cfg.only.is_none() && d.state == LOCAL => {
+                let known = self.db.child(d.rid, name)?;
+                (d, known)
+            }
+            Some(_) => {
+                self.waiting.entry(up.to_lowercase()).or_default().push(rel.into());
+                self.soon(up);
+                return Ok(());
+            }
+            None => (dir, known),
+        };
+        // What the cloud has here was only moved away. It must keep its content, and go first.
+        if let Some(k) = known.as_ref().filter(|k| k.fid != st.fid && matches!(k.state, LOCAL | STALE))
+            && let Some(at) = self.elsewhere(k, rel)
+        {
+            return self.make_way(rel, k, &at);
+        }
         if st.cloud() {
             let f = cf::open_meta(&path, false)?;
             let id = cf::identity(&f).unwrap_or_default();
@@ -1213,6 +1307,63 @@ impl Engine {
         Ok(())
     }
 
+    /// The folder that is at `rel` on disk, if it is another one than `dir`, which the cloud has there.
+    fn in_place_of(&self, rel: &str, dir: &Item) -> R<Option<Item>> {
+        let p = self.full(rel);
+        if rel.is_empty() || dir.fid == 0 || cf::stat(&p)?.fid == dir.fid {
+            return Ok(None);
+        }
+        let id = cf::identity(&cf::open_meta(&p, false)?).unwrap_or_default();
+        Ok(if id == dir.id { None } else { self.db.by_id(&id)?.filter(|d| d.dir) })
+    }
+
+    /// Where `i` is now, if it was moved away from `rel` to another place that is synced.
+    fn elsewhere(&self, i: &Item, rel: &str) -> Option<String> {
+        self.locate(i).filter(|at| at.to_lowercase() != rel.to_lowercase() && !rules::ignored(leaf(at)))
+    }
+
+    /// `rel` is taken by something else, but the cloud still has `k` there, which now is at `at`.
+    fn make_way(&mut self, rel: &str, k: &Item, at: &str) -> R<()> {
+        self.note(rel, Duration::from_millis(500));
+        // Do they wait for each other, as when two files swap their names?
+        let (mut to, mut round) = (at.to_owned(), false);
+        for _ in 0..100 {
+            let Some(o) = self.db.at(&to)? else { break };
+            if o.rid == k.rid {
+                round = true;
+                break;
+            }
+            let Some(p) = self.elsewhere(&o, &to) else { break };
+            to = p;
+        }
+        if !round || self.is_busy(at) {
+            self.first(at);
+            return Ok(());
+        }
+        // Then one takes another name in the cloud for a moment.
+        let Some(up) = self.db.get(k.parent)? else { return Ok(()) };
+        for n in 1.. {
+            let name = rules::conflict_name(&k.name, &rules::device(), n);
+            if self.db.child(up.rid, &name)?.is_none() {
+                self.start(Job::Move { rel: at.into(), item: k.clone(), parent: up.id, name, replace: None });
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Something that has to be moved in the cloud before another change can be made there.
+    /// It may be the folder it is in that was moved.
+    fn first(&mut self, rel: &str) {
+        let mut at = rel;
+        while !at.is_empty() {
+            if !self.is_busy(at) {
+                self.soon(at)
+            }
+            at = parent(at)
+        }
+    }
+
     fn upload(&mut self, rel: &str, st: &Stat, parent: String, base: Option<Item>) -> R<()> {
         let resume = self
             .db
@@ -1254,8 +1405,9 @@ impl Engine {
             }
             let replace = known.filter(|k| k.rid != i.rid);
             if let Some(k) = replace.as_ref().filter(|k| k.dir)
-                && self.moved_out(k.rid)?.is_some()
+                && let Some(to) = self.moved_out(k.rid)?
             {
+                self.first(&to);
                 self.note(rel, Duration::from_secs(1));
                 return Ok(());
             }
@@ -1286,7 +1438,7 @@ impl Engine {
             if !clean {
                 return self.upload(rel, st, dir.id, Some(i));
             }
-            cf::mark(&f, None, None)?;
+            cf::mark_unchanged(&f, st)?;
         }
         if !st.dir() && st.attrs & (cf::PINNED | cf::UNPINNED) == cf::PINNED && st.attrs & cf::RECALL != 0 {
             self.start(Job::Hydrate { rel: rel.into() });
@@ -1390,9 +1542,7 @@ impl Engine {
         let (mut n, mut left) = (0, Vec::with_capacity(gone.len()));
         for (i, rel, _) in gone {
             if let Some(to) = self.moved_out(i.rid)? {
-                if !self.is_busy(&to) {
-                    self.soon(&to)
-                }
+                self.first(&to);
                 self.deletes.push(i.rid);
                 self.delete_at = Instant::now() + Duration::from_secs(1);
                 continue;
@@ -1475,10 +1625,8 @@ impl Engine {
                         let up = self.db.by_id(&r.parent_reference.id)?.map(|p| p.rid);
                         let Some(up) = up.or(self.db.at(parent(&rel))?.map(|p| p.rid)) else { return Ok(()) };
                         let old = self.db.by_id(&r.id)?;
-                        if let Job::Move { replace: Some(x), .. } = &j
-                            && let Some(x) = self.db.by_id(x)?
-                        {
-                            self.db.remove(x.rid)?
+                        if let Job::Move { replace: Some(x), .. } = &j {
+                            self.deleted(x, &rel)?
                         }
                         let mut i = r.item(up);
                         i.state = LOCAL;
@@ -1487,6 +1635,24 @@ impl Engine {
                             Job::Move { item, .. } => cf::stat(&self.full(&rel)).map_or(item.fid, |s| s.fid),
                             _ => cf::stat(&self.full(&rel)).map_or(0, |s| s.fid),
                         };
+                        // The cloud renamed or moved it just before it answered. Here it still is where it
+                        // was: the change list brings that change, and then it is made here too.
+                        if let Job::Upload { parent, name, base, .. } = &j {
+                            let at = match base {
+                                Some(b) => Some(b.parent),
+                                None => self.db.by_id(parent)?.map(|p| p.rid),
+                            };
+                            if !i.name.eq_ignore_ascii_case(name) || at.is_some_and(|a| a != i.parent) {
+                                if old.as_ref().is_some_and(|o| o.etag == i.etag) {
+                                    look = Some(join(&self.db.path(i.parent)?.unwrap_or_default(), &i.name))
+                                } else {
+                                    i.name = name.clone();
+                                    i.parent = at.unwrap_or(i.parent);
+                                    i.etag.clear();
+                                    self.sh.poke()
+                                }
+                            }
+                        }
                         // The change list may have brought something even newer meanwhile.
                         if let Some(o) = &old
                             && o.state == STALE
@@ -1519,6 +1685,9 @@ impl Engine {
                         if i.dir && matches!(j, Job::Move { .. }) {
                             self.scan(&rel)
                         }
+                        if matches!(j, Job::Move { .. }) {
+                            self.followed.remove(&low);
+                        }
                         // Renamed while it was travelling, or changed again.
                         if !marked || matches!(j, Job::Move { .. }) {
                             look = Some(rel.clone())
@@ -1531,9 +1700,7 @@ impl Engine {
                     }
                     (Job::Upload { base: Some(b), fid, .. }, _) => self.db.set_local(b.rid, LOCAL, *fid)?,
                     (Job::Delete { item, .. }, _) => {
-                        if let Some(i) = self.db.by_id(&item.id)? {
-                            self.db.remove(i.rid)?
-                        }
+                        self.deleted(&item.id, &rel)?;
                         self.sh.act("Deleted from the cloud", &rel);
                     }
                     (Job::Adopt { item, .. }, Out::Same) => {
@@ -1560,8 +1727,25 @@ impl Engine {
         Ok(())
     }
 
+    /// We have deleted in the cloud what was at `rel`.
+    fn deleted(&mut self, id: &str, rel: &str) -> R<()> {
+        let Some(i) = self.db.by_id(id)? else { return Ok(()) };
+        if self.db.path(i.rid)?.is_some_and(|p| p.to_lowercase() != rel.to_lowercase()) {
+            // The cloud had just moved it, and it came back here at its new place.
+            if let Err(e) = self.remove_local(i) {
+                self.later(id, &*e)?
+            }
+            return Ok(());
+        }
+        Ok(self.db.remove(i.rid)?)
+    }
+
     fn failed(&mut self, j: &Job, e: &Error) {
-        let lasting = self.tries.get(&j.rel().to_lowercase()).is_some_and(|n| *n > 3);
+        let tries = self.tries.get(&j.rel().to_lowercase()).copied().unwrap_or(0);
+        let lasting = tries > 3;
+        if e.status() == 409 && tries > 4 {
+            self.problem(j.rel(), "has a name that OneDrive says is taken, but by nothing it lists");
+        }
         match e {
             // Somebody else changed the same thing first: get the news, then decide again.
             Error::Http { status: 404 | 409 | 412, .. } => self.sh.poke(),
@@ -1725,7 +1909,7 @@ impl Engine {
             if let Some(at) = at
                 && at != to
             {
-                let clean = cf::stat(&self.full(&at)).is_ok_and(|s| s.in_sync());
+                let clean = cf::stat(&self.full(&at)).ok().filter(|s| s.in_sync());
                 if at.to_lowercase() != to.to_lowercase() && cf::stat(&self.full(&to)).is_ok() {
                     self.set_aside(&to, false)?
                 }
@@ -1738,9 +1922,12 @@ impl Engine {
                     self.sh.status.lock().unwrap().problems.insert(at, "is open, so it could not be moved yet".into());
                     self.db.set_meta(&format!("again:{}", new.id), "")?;
                 } else {
-                    if clean && let Ok(f) = cf::open_meta(&self.full(&to), true) {
-                        let _ = cf::mark(&f, None, None);
+                    if let Some(was) = clean
+                        && let Ok(f) = cf::open_meta(&self.full(&to), true)
+                    {
+                        let _ = cf::mark_unchanged(&f, &was);
                     }
+                    self.soon(&to);
                     if new.dir {
                         self.scan(&to)
                     }
@@ -1754,6 +1941,13 @@ impl Engine {
             new.state = STALE
         }
         self.db.put(&new)?;
+        if (old.parent != new.parent || old.name != new.name)
+            && !lost
+            && let Some(p) = self.db.path(old.rid)?
+        {
+            // It may have been moved or deleted here at the same moment.
+            self.soon(&p)
+        }
         if lost {
             for (r, _) in self.db.subtree(old.rid)? {
                 self.db.set_local(r, NEW, 0)?;
@@ -1766,7 +1960,7 @@ impl Engine {
             && !self.is_busy(&rel)
         {
             let p = self.full(&rel);
-            if cf::stat(&p).is_ok_and(|s| s.in_sync() && !time::same(s.mtime, new.mtime))
+            if cf::stat(&p).is_ok_and(|s| s.fid == old.fid && s.in_sync() && !time::same(s.mtime, new.mtime))
                 && let Ok(f) = cf::open_meta(&p, true)
             {
                 let _ = cf::mark(&f, Some(&new), None);
@@ -1794,8 +1988,19 @@ impl Engine {
             }
             Err(_) => return Ok(()),
         };
+        if st.fid != i.fid
+            && let Some(at) = self.elsewhere(&i, &rel)
+        {
+            // Something else took its place. The new content follows when the move is known.
+            self.soon(&at);
+            return Ok(());
+        }
+        if st.cloud() && cf::identity(&cf::open_meta(&p, false)?).as_deref() != Some(&*i.id) {
+            // Deleted here, changed there, and another item has its name now.
+            return Ok(self.db.set_local(rid, NEW, 0)?);
+        }
         if st.cloud() && !st.in_sync() && !cf::unsent(&p, &st) {
-            cf::mark(&cf::open_meta(&p, true)?, None, None)?
+            cf::mark_unchanged(&cf::open_meta(&p, true)?, &st)?
         }
         if !st.cloud() || cf::unsent(&p, &st) {
             // Changed on both sides. Same content? Otherwise keep both.
@@ -1841,10 +2046,12 @@ impl Engine {
             if cf::stat(&self.full(&to)).is_ok() || self.db.at(&to)?.is_some() {
                 continue;
             }
-            let clean = cf::stat(&p)?.in_sync();
+            let was = cf::stat(&p)?;
             std::fs::rename(&p, self.full(&to))?;
-            if clean && let Ok(f) = cf::open_meta(&self.full(&to), true) {
-                let _ = cf::mark(&f, None, None);
+            if was.in_sync()
+                && let Ok(f) = cf::open_meta(&self.full(&to), true)
+            {
+                let _ = cf::mark_unchanged(&f, &was);
             }
             self.sh.act("Kept both copies", &to);
             self.note(&to, self.sh.cfg.settle);
@@ -1886,15 +2093,30 @@ impl Engine {
             Ok(s) => s,
             _ => return Ok(self.db.remove(i.rid)?),
         };
-        if !st.cloud() {
+        // Something else may have taken its place here since: that was not deleted.
+        if !st.cloud() || cf::identity(&cf::open_meta(&p, false)?).as_deref() != Some(&*i.id) {
             self.db.remove(i.rid)?;
             self.soon(&rel);
             return Ok(());
         }
         let mut keep = Vec::new();
         let mut content = false;
+        // Moved into the folder here, from places where the cloud still has them.
+        let mut moved = Vec::new();
         if i.dir {
-            clear(&p, &rel, &mut keep, &mut content)?;
+            let mut own = HashSet::new();
+            for (r, _) in self.db.subtree(i.rid)? {
+                own.extend(self.db.get(r)?.map(|c| c.id))
+            }
+            let mut other = |p: &Path, r: &str| {
+                let id = cf::open_meta(p, false).ok().and_then(|f| cf::identity(&f)).unwrap_or_default();
+                let is = !own.contains(&id) && !matches!(self.db.by_id(&id), Ok(None));
+                if is {
+                    moved.push(r.to_owned())
+                }
+                is
+            };
+            clear(&p, &rel, &mut keep, &mut content, &mut other)?;
         } else if cf::unsent(&p, &st) {
             keep.push(rel.clone());
         } else if st.attrs & cf::RECALL != 0 || st.size == 0 {
@@ -1903,7 +2125,7 @@ impl Engine {
             content = true;
         }
         self.db.remove(i.rid)?;
-        if keep.is_empty() {
+        if keep.is_empty() && moved.is_empty() {
             if content && self.sh.cfg.recycle {
                 crate::shell::recycle(&p)?;
             } else if i.dir {
@@ -1915,8 +2137,10 @@ impl Engine {
             return Ok(());
         }
         // Changes that were never uploaded survive, as new files.
-        for k in keep {
-            let _ = cf::revert(&self.full(&k));
+        for (k, is_moved) in keep.into_iter().map(|k| (k, false)).chain(moved.into_iter().map(|k| (k, true))) {
+            if !is_moved {
+                let _ = cf::revert(&self.full(&k));
+            }
             let mut up = parent(&k).to_owned();
             while up.len() >= rel.len() && !up.is_empty() {
                 let _ = cf::revert(&self.full(&up));
@@ -2124,19 +2348,26 @@ impl Engine {
 }
 
 /// Delete what is safe to delete below `dir`: files whose content is only in the
-/// cloud. Reports unsent changes, and whether real content is left.
-fn clear(dir: &Path, rel: &str, keep: &mut Vec<String>, content: &mut bool) -> std::io::Result<()> {
+/// cloud. Reports unsent changes, and whether real content is left. What `other` says yes to stays as it is.
+fn clear(
+    dir: &Path,
+    rel: &str,
+    keep: &mut Vec<String>,
+    content: &mut bool,
+    other: &mut dyn FnMut(&Path, &str) -> bool,
+) -> std::io::Result<()> {
     let mut v = Vec::new();
     cf::list(dir, &mut Vec::new(), |s| v.push(s))?;
     for s in v {
         let (p, r) = (dir.join(&s.name), join(rel, &s.name));
         if s.link() {
             keep.push(r);
+        } else if s.cloud() && other(&p, &r) {
         } else if s.dir() {
             if !s.cloud() {
                 keep.push(r.clone())
             }
-            clear(&p, &r, keep, content)?;
+            clear(&p, &r, keep, content, other)?;
         } else if cf::unsent(&p, &s) {
             if !rules::ignored(&s.name) {
                 keep.push(r)

@@ -40,6 +40,7 @@ pub struct Session {
     parent: String,
     name: String,
     replace: Option<String>,
+    made: String,
     mtime: Option<i64>,
     data: Vec<u8>,
 }
@@ -59,6 +60,10 @@ pub struct Mock {
     pub speed: AtomicUsize,
     /// Seconds to wait that go with a made-up failure.
     pub retry_after: AtomicUsize,
+    /// The next fragment is refused, as the address has expired. 2: and what it left cannot be replaced.
+    pub expire: AtomicUsize,
+    /// Names of such uploads, with the number.
+    pub taken: Mutex<HashMap<String, usize>>,
     /// Refuse to make a folder with this name so many times.
     pub refuse: Mutex<(String, usize)>,
     /// Damage this many downloads.
@@ -171,7 +176,7 @@ impl Store {
     pub fn tree(&self) -> BTreeMap<String, Option<Arc<Vec<u8>>>> {
         self.nodes
             .iter()
-            .filter(|(k, n)| !n.gone && *k != ROOT)
+            .filter(|(k, n)| !n.gone && *k != ROOT && n.seq > 0)
             .map(|(_, n)| {
                 let mut p = n.name.clone();
                 let mut at = n.parent.clone();
@@ -345,9 +350,22 @@ impl Mock {
         }
         if let Some(k) = path.strip_prefix("/up/") {
             if method == "DELETE" {
-                return js(if s.sessions.remove(k).is_some() { 204 } else { 404 }, json!({}));
+                let Some(se) = s.sessions.remove(k) else { return js(404, json!({})) };
+                if se.replace.is_none() && s.nodes[&se.made].seq == 0 {
+                    s.nodes.remove(&se.made);
+                    if s.child(&se.parent, &se.name).as_ref() == Some(&se.made) {
+                        s.names.remove(&Store::key(&se.parent, &se.name));
+                    }
+                }
+                return js(204, json!({}));
             }
             let Some(se) = s.sessions.get_mut(k) else { return fail(404, "itemNotFound") };
+            if method == "PUT" && self.expire.load(Relaxed) > 0 {
+                self.taken.lock().unwrap().insert(se.name.clone(), self.expire.swap(0, Relaxed));
+            }
+            if se.replace.is_none() && self.taken.lock().unwrap().contains_key(&se.name) {
+                return fail(401, "unauthenticated");
+            }
             if method == "GET" {
                 return js(200, json!({"nextExpectedRanges": [format!("{}-", se.data.len())]}));
             }
@@ -371,8 +389,13 @@ impl Mock {
                     s.write(&id, se.data);
                     id
                 }
-                None if s.child(&se.parent, &se.name).is_some() => return fail(409, "nameAlreadyExists"),
-                None => s.add(&se.parent, &se.name, Some(se.data), time::now()),
+                None if s.child(&se.parent, &se.name) != Some(se.made.clone()) => {
+                    return fail(409, "nameAlreadyExists");
+                }
+                None => {
+                    s.write(&se.made, se.data);
+                    se.made
+                }
             };
             if let Some(t) = se.mtime {
                 s.nodes.get_mut(&id).unwrap().mtime = t
@@ -511,18 +534,31 @@ impl Mock {
                 if name.is_some() && found.is_some() {
                     return fail(409, "nameAlreadyExists");
                 }
+                if self.taken.lock().unwrap().get(&s.nodes[&id].name).is_some_and(|t| *t > 1) {
+                    return fail(409, "nameAlreadyExists");
+                }
                 if name.is_none() && stale(&s, &id) {
                     return fail(412, "resourceModified");
                 }
                 s.next += 1;
                 let k = format!("s{}", s.next);
                 let replace = name.is_none().then(|| id.clone());
+                // The service makes an empty file at once, which the list of changes does not show.
+                let made = match &name {
+                    Some(n) => {
+                        let i = s.add(&id, n, Some(vec![]), time::now());
+                        s.nodes.get_mut(&i).unwrap().seq = 0;
+                        i
+                    }
+                    None => id.clone(),
+                };
                 s.sessions.insert(
                     k.clone(),
                     Session {
                         parent: id,
                         name: name.unwrap_or_default(),
                         replace,
+                        made,
                         mtime: info(&v["item"], "lastModifiedDateTime"),
                         data: vec![],
                     },
