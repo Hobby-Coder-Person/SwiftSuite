@@ -349,3 +349,44 @@ impl Gfx {
         self.rt.as_ref().is_some_and(|(t, _)| !t.as_raw().is_null())
     }
 }
+
+/// Where a Windows text box goes, in pixels, for its letters to stand on the
+/// line where [`Gfx::text`] puts those of text in the middle of `q`. Windows
+/// draws at the top of the box, so the box is only as high as its font.
+pub fn text_box(q: R, scale: f32, font: windows::Win32::Graphics::Gdi::HFONT) -> (i32, i32, i32, i32) {
+    use windows::Win32::Graphics::Gdi::*;
+    let mut m = TEXTMETRICW::default();
+    unsafe {
+        let dc = GetDC(None);
+        let old = SelectObject(dc, font.into());
+        let _ = GetTextMetricsW(dc, &mut m);
+        SelectObject(dc, old);
+        ReleaseDC(None, dc);
+    }
+    place(q, scale, m.tmAscent, m.tmHeight)
+}
+fn place(q: R, scale: f32, ascent: i32, line: i32) -> (i32, i32, i32, i32) {
+    /// From the middle of a line down to the letters' feet: half of ascent
+    /// less descent, 2210 and 514 in 2048 for Segoe UI and Segoe UI Variable.
+    const FEET: f32 = 12.5 * (2210.0 - 514.0) / 2.0 / 2048.0;
+    let k = |v: f32| (v * scale).round() as i32;
+    (k(q.x), k(q.y + q.h / 2.0 + FEET) - ascent, k(q.w).max(1), line.max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_box_stands_on_our_line() {
+        // Row at 220 in the list: our letters stand on 240.
+        let q = r(319.0, 224.0, 180.0, 22.0);
+        assert_eq!(place(q, 1.0, 14, 17), (319, 226, 180, 17));
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let (ascent, line) = ((13.49 * scale).round() as i32, (16.63 * scale).round() as i32);
+            let (_, top, _, high) = place(q, scale, ascent, line);
+            let (above, below) = (top as f32 - q.y * scale, q.bottom() * scale - (top + high) as f32);
+            assert!(above > 0.0 && below > 0.0 && (above - below).abs() <= 2.0, "{scale}: {above} {below}");
+        }
+    }
+}

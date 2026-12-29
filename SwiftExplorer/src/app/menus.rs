@@ -601,6 +601,7 @@ impl App {
             }
             Some(Hit::Node(i) | Hit::NodeArrow(i)) => {
                 let at = self.tree[i].path.clone();
+                self.node_depth = self.tree[i].depth;
                 let (menu, target) = match Pidl::parse(&at) {
                     // One that is pinned is there to be opened or unpinned, not to be deleted by accident.
                     Ok(p) => (self.folder_menu(&at, self.tree[i].depth == 0), vec![p]),

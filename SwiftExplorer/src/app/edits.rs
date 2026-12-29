@@ -5,10 +5,12 @@ impl App {
     pub(super) fn make_edits(&mut self) {
         unsafe {
             let inst = GetModuleHandleW(None).unwrap_or_default();
-            for id in [E_ADDR, E_FIND, E_NAME] {
+            for slot in [E_ADDR, E_FIND, E_NAME, E_OTHER] {
+                let id = if slot == E_OTHER { E_NAME } else { slot };
                 let style = WS_CHILD
-                    | WINDOW_STYLE((ES_AUTOHSCROLL) as u32)
-                    | if id == E_FIND { WS_VISIBLE } else { WINDOW_STYLE(0) };
+                    | WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+                    | if id == E_FIND { WS_VISIBLE } else { WINDOW_STYLE(0) }
+                    | if slot == E_OTHER { WINDOW_STYLE(ES_CENTER as u32) } else { WINDOW_STYLE(0) };
                 let h = CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("EDIT"),
@@ -25,7 +27,7 @@ impl App {
                 )
                 .unwrap_or_default();
                 let _ = SetWindowSubclass(h, Some(edit_proc), id, self.hwnd.0 as usize);
-                self.edits[id] = h;
+                self.edits[slot] = h;
             }
             let _ = SHAutoComplete(self.edits[E_ADDR], SHACF_FILESYS_DIRS);
             SendMessageW(self.edits[E_FIND], EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Search").0 as isize)));
@@ -54,7 +56,7 @@ impl App {
                 0,
                 w!("Segoe UI Variable Text"),
             );
-            for id in [E_ADDR, E_FIND, E_NAME] {
+            for id in [E_ADDR, E_FIND, E_NAME, E_OTHER] {
                 SendMessageW(self.edits[id], WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
                 let _ = SetWindowTheme(
                     self.edits[id],
@@ -65,8 +67,7 @@ impl App {
         }
     }
     pub(super) fn put_edit(&mut self, id: usize, q: R) {
-        let k = |v: f32| (v * self.scale).round() as i32;
-        let (x, y, w, h) = (k(q.x), k(q.y), k(q.w).max(1), k(q.h).max(1));
+        let (x, y, w, h) = crate::gfx::text_box(q, self.scale, self.font);
         unsafe {
             let mut c = RECT::default();
             let _ = GetWindowRect(self.edits[id], &mut c);
@@ -88,9 +89,22 @@ impl App {
         }
         self.put_edit(E_FIND, find);
     }
-    pub fn place_rename(&mut self, q: R, _centre: bool) {
-        self.put_edit(E_NAME, q);
-        self.gfx.as_ref().unwrap().frame(q.inset(-2.0, -2.0), 3.0, self.theme.accent, 1.0);
+    /// Have the name box that writes from the middle, as names under icons do,
+    /// or the one that writes from the left. A box cannot change that later.
+    pub(super) fn pick_name_box(&mut self, middle: bool) {
+        let is = unsafe { GetWindowLongW(self.edits[E_NAME], GWL_STYLE) } & ES_CENTER != 0;
+        if is != middle {
+            self.edits.swap(E_NAME, E_OTHER);
+        }
+    }
+    /// `q` goes 3 beyond the name on either side.
+    pub fn place_rename(&mut self, q: R) {
+        self.put_edit(E_NAME, q.inset(3.0, 0.0));
+        let k = |v: f32| (v * self.scale).round() / self.scale;
+        let q = q.inset(-2.0, -2.0);
+        let (g, q) = (self.gfx.as_ref().unwrap(), r(k(q.x), k(q.y), k(q.w), k(q.h)));
+        g.round(q, 3.0, self.theme.field);
+        g.frame(q, 3.0, self.theme.accent, 1.0);
     }
     pub(super) fn set_text(&self, id: usize, s: &str) {
         unsafe {
@@ -131,6 +145,8 @@ impl App {
         self.tab().pan = 0.0; // names are at the left
         self.renaming = Some(i);
         self.edit_sel = None;
+        let under = matches!(self.tab().look.view, View::ExtraLarge | View::Large | View::Medium);
+        self.pick_name_box(under);
         self.set_text(E_NAME, &name);
         // Select the name without its extension.
         let end = if dir || !self.set.ext {

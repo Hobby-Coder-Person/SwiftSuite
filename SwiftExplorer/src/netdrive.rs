@@ -1,7 +1,7 @@
 //! Our own windows for mapping and disconnecting network drives. Passwords are
 //! asked for by Windows itself, never here.
 use crate::engine::wide;
-use crate::gfx::{F, Gfx, R, Theme, r};
+use crate::gfx::{F, Gfx, R, Theme, r, text_box};
 use crate::menu::{self, Kind, Menu, Row};
 use crate::shell;
 use std::cell::RefCell;
@@ -22,6 +22,7 @@ use windows_core::{PCWSTR, PWSTR, w};
 const W: f32 = 500.0;
 const H: f32 = 330.0;
 const ROW: f32 = 44.0;
+const FOLDER: R = R { x: 90.0, y: 112.0, w: 300.0, h: 32.0 };
 const WM_GOT: u32 = WM_APP + 1;
 const WM_EDIT_KEY: u32 = WM_APP + 2;
 
@@ -351,8 +352,8 @@ impl Net {
                 w!("Segoe UI Variable Text"),
             );
             SendMessageW(self.edit, WM_SETFONT, Some(WPARAM(self.font.0 as usize)), Some(LPARAM(1)));
-            let k = |v: f32| (v * self.s).round() as i32;
-            let _ = SetWindowPos(self.edit, None, k(97.0), k(118.0), k(286.0), k(21.0), SWP_NOZORDER | SWP_NOACTIVATE);
+            let (x, y, w, h) = text_box(FOLDER.inset(7.0, 1.0), self.s, self.font);
+            let _ = SetWindowPos(self.edit, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 
@@ -606,7 +607,7 @@ impl Net {
         let l = self.letter.map_or("None free".into(), |l| format!("{l}:"));
         self.button(r(90.0, 60.0, 90.0, 32.0), &format!("{l}   \u{25BE}"), Hit::Letter, true, false);
         self.g.text("Folder", r(20.0, 112.0, 64.0, 32.0), F::Left, t.text);
-        let q = r(90.0, 112.0, 300.0, 32.0);
+        let q = FOLDER;
         self.g.round(q, 4.0, t.field);
         self.g.frame(q, 4.0, if self.focus.is_none() { t.accent } else { t.line }, 1.0);
         self.button(r(400.0, 112.0, 80.0, 32.0), "Browse\u{2026}", Hit::Browse, true, false);

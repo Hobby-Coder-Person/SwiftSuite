@@ -368,7 +368,7 @@ impl App {
             }
         }
         self.g().text("\u{E721}", r(find.x + 4.0, find.y, 26.0, find.h), F::Icon, self.theme.sub);
-        let mut edit = r(find.x + 32.0, find.y + 7.0, find.w - 40.0, 19.0);
+        let mut edit = r(find.x + 32.0, find.y + 1.0, find.w - 40.0, find.h - 2.0);
         if self.tabs[self.cur].searching {
             edit.w -= 24.0;
             self.button(
@@ -379,7 +379,7 @@ impl App {
                 true,
             );
         }
-        self.place_edits(r(addr.x + 12.0, addr.y + 7.0, addr.w - 24.0, 19.0), edit);
+        self.place_edits(r(addr.x + 12.0, addr.y + 1.0, addr.w - 24.0, addr.h - 2.0), edit);
     }
 
     fn draw_cmds(&mut self, w: f32) {
@@ -519,8 +519,8 @@ impl App {
                     .filter(|d| !d.root.is_empty() && d.root.eq_ignore_ascii_case(&n.path))
                     .map(|d| d.glyph())
                     .filter(|g| g.0 != "\u{E753}");
-                if self.renaming_node.as_deref() == Some(n.path.as_str()) {
-                    self.place_rename(r(x + 43.0, y + 4.0, c.right() - x - 47.0, 20.0), false);
+                if n.depth == self.node_depth && self.renaming_node.as_deref() == Some(n.path.as_str()) {
+                    self.place_rename(r(x + 43.0, y + 4.0, c.right() - x - 47.0, 20.0));
                     y += row;
                     continue;
                 }
@@ -870,15 +870,12 @@ impl App {
                             self.item_icon(i, r(cq.x + at, cq.y + (q.h - 16.0) / 2.0, 16.0, 16.0), 16.0, alpha);
                             let nq = r(cq.x + at + 24.0, cq.y, w - at - 28.0, q.h);
                             if editing {
-                                self.place_rename(
-                                    r(
-                                        nq.x - 3.0,
-                                        q.y + if compact { 2.0 } else { 5.0 },
-                                        nq.w.min(self.items.right() - nq.x),
-                                        q.h - if compact { 4.0 } else { 10.0 },
-                                    ),
-                                    false,
-                                );
+                                self.place_rename(r(
+                                    nq.x - 3.0,
+                                    q.y + if compact { 2.0 } else { 5.0 },
+                                    nq.w.min(self.items.right() - nq.x),
+                                    q.h - if compact { 4.0 } else { 10.0 },
+                                ));
                             } else {
                                 self.g().text(&name, nq, F::Left, tc);
                             }
@@ -916,7 +913,8 @@ impl App {
                 self.item_icon(i, iq, s, alpha);
                 let nq = r(q.x + 6.0, iq.bottom() + 6.0, q.w - 12.0, q.bottom() - iq.bottom() - 8.0);
                 if editing {
-                    self.place_rename(r(nq.x, nq.y, nq.w, 22.0), true);
+                    // Names here start at the top; 8.3 is half a line.
+                    self.place_rename(r(nq.x, nq.y + 8.3 - 11.0, nq.w, 22.0));
                 } else {
                     self.g().text(&name, nq, F::Label, tc);
                 }
@@ -928,7 +926,7 @@ impl App {
                 self.item_icon(i, r(q.x + 8.0, q.y + (q.h - 16.0) / 2.0, 16.0, 16.0), 16.0, alpha);
                 let nq = r(q.x + 32.0, q.y, q.w - 38.0, q.h);
                 if editing {
-                    self.place_rename(nq.inset(-3.0, 3.0), false);
+                    self.place_rename(nq.inset(-3.0, 3.0));
                 } else {
                     self.g().text(&name, nq, F::Left, tc);
                 }
@@ -939,7 +937,7 @@ impl App {
                 let x = q.x + s + 20.0;
                 let tw = if view == View::Tiles { q.right() - x - 8.0 } else { q.w * 0.5 };
                 if editing {
-                    self.place_rename(r(x - 3.0, q.y + 8.0, tw, 22.0), false);
+                    self.place_rename(r(x - 3.0, q.y + 6.0, tw, 22.0));
                 } else {
                     self.g().text(&name, r(x, q.y + 8.0, tw, 18.0), F::Left, tc);
                 }

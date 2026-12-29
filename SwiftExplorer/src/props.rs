@@ -2,7 +2,7 @@
 //! slower facts (contents of folders, details, signature) fill in from
 //! background threads. Nothing is changed before OK or Apply.
 use crate::engine::{format_bytes, format_time, wide};
-use crate::gfx::{F, Gfx, R, Theme, r};
+use crate::gfx::{F, Gfx, R, Theme, r, text_box};
 use crate::info::{self, *};
 use crate::menu::{self, Kind, Menu, Row};
 use crate::shell::{self, Image, Op, Pidl, com_init};
@@ -684,17 +684,15 @@ impl Props {
     fn edit(&mut self, id: usize, q: R) {
         self.g.round(q, 4.0, self.theme.field);
         self.g.frame(q, 4.0, self.theme.line, 1.0);
-        let k = |v: f32| (v * self.s).round() as i32;
-        let i = r(q.x + 7.0, q.y + 5.0, q.w - 14.0, q.h - 9.0);
+        let (x, y, w, h) = text_box(q.inset(7.0, 1.0), self.s, self.font);
         self.shown[id] = true;
         unsafe {
             let mut c = RECT::default();
             let _ = GetWindowRect(self.edits[id], &mut c);
             let mut p = POINT { x: c.left, y: c.top };
             let _ = ScreenToClient(self.hwnd, &mut p);
-            if (p.x, p.y, c.right - c.left, c.bottom - c.top) != (k(i.x), k(i.y), k(i.w), k(i.h)) {
-                let _ =
-                    SetWindowPos(self.edits[id], None, k(i.x), k(i.y), k(i.w), k(i.h), SWP_NOZORDER | SWP_NOACTIVATE);
+            if (p.x, p.y, c.right - c.left, c.bottom - c.top) != (x, y, w, h) {
+                let _ = SetWindowPos(self.edits[id], None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             if !IsWindowVisible(self.edits[id]).as_bool() {
                 let _ = ShowWindow(self.edits[id], SW_SHOWNA);

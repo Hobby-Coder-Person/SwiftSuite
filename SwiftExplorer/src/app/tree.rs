@@ -150,6 +150,7 @@ impl App {
         };
         self.end_edits();
         self.renaming_node = Some(p.into());
+        self.pick_name_box(false);
         self.set_text(E_NAME, &name);
         unsafe {
             let _ = ShowWindow(self.edits[E_NAME], SW_SHOW);

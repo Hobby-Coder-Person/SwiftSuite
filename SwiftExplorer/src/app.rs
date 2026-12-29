@@ -68,6 +68,8 @@ const T_RENAME: usize = 7;
 const E_ADDR: usize = 1;
 const E_FIND: usize = 2;
 const E_NAME: usize = 3;
+/// The name box not in use, see [`App::pick_name_box`].
+const E_OTHER: usize = 0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Cmd {
@@ -434,6 +436,9 @@ pub struct App {
     open_all: Option<bool>,
     /// A folder of the tree whose name is being changed.
     pub renaming_node: Option<String>,
+    /// How deep the folder last right-clicked in the tree is. A pinned folder
+    /// is also further down, and only one of the two gets the name box.
+    pub node_depth: usize,
     /// From where to where, for tabs that show it.
     moved: Option<(String, String)>,
     /// The name of the one selected item, on screen.
@@ -1611,6 +1616,7 @@ pub fn run(mut start: Vec<String>, timing: bool) -> Result<()> {
             expand_to: None,
             open_all: None,
             renaming_node: None,
+            node_depth: 0,
             moved: None,
             name_rect: None,
             again: false,
