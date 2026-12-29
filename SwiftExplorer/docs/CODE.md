@@ -61,6 +61,7 @@ Run these in the `SwiftExplorer` folder:
     cargo run --profile fast --example clip_check  <empty folder>
     cargo run --profile fast --example dialog_bench <file>...   Properties and menu against stock, on a hidden desktop
     cargo run --profile fast --example net_probe        what a shell folder lists, and when
+    cargo run --profile fast --example slow_cloud <new folder> <file> <seconds> [fail]   an online-only file that arrives slowly; for a virtual machine
     cargo run --profile fast --example explorer_bench   paths on stdin, times Explorer's own view
 
 Format with `cargo fmt` and keep `cargo clippy --all-targets` free of warnings.

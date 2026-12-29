@@ -147,7 +147,12 @@ impl App {
             Op::Copy { to, .. } | Op::Move { to, .. } | Op::Take { to, .. } => to.clone(),
             _ => self.tabs[self.cur].loc.path.clone(),
         };
-        self.begin(op, OpKind::Do, rename, dir);
+        let kind = match &op {
+            Op::Rename(_) => OpKind::Rename,
+            Op::Zip { edit, .. } if !edit.rename.is_empty() => OpKind::Rename,
+            _ => OpKind::Do,
+        };
+        self.begin(op, kind, rename, dir);
     }
     pub(super) fn begin(&mut self, op: Op, kind: OpKind, rename: bool, dir: String) {
         self.running += 1;

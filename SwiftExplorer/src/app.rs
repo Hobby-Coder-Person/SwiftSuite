@@ -565,6 +565,7 @@ impl App {
                     return; // half a list would lose the selection of the other half
                 }
                 t.loading = false;
+                t.waiting.clear();
                 match result {
                     Ok(l) => {
                         t.error = None;
@@ -623,6 +624,11 @@ impl App {
                         t.error = Some(e);
                         t.adopt(Default::default(), vec![], hidden, superhidden);
                     }
+                }
+            }
+            Msg::Waiting { tab, generation, text } => {
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab && t.generation == generation && t.loading) {
+                    t.waiting = text;
                 }
             }
             Msg::IsFile { tab, generation, path } => {
@@ -836,7 +842,7 @@ impl App {
                         self.redo.push(done.undo);
                     } else {
                         self.undo.push(done.undo);
-                        if kind == OpKind::Do {
+                        if matches!(kind, OpKind::Do | OpKind::Rename) {
                             self.redo.clear();
                         }
                     }
@@ -868,8 +874,11 @@ impl App {
                 for i in 0..self.tabs.len() {
                     if self.tabs[i].loc.path.eq_ignore_ascii_case(&dir) && !names.is_empty() {
                         // Never take the selection away from under someone who has
-                        // since picked something else, perhaps to delete it.
-                        if rename || !self.tabs[i].chosen || self.tabs[i].sel_count == 0 {
+                        // since picked something else, perhaps to delete it. After a
+                        // new name even a click on nothing counts, as that is how
+                        // many people finish typing one.
+                        let none = kind != OpKind::Rename && self.tabs[i].sel_count == 0;
+                        if rename || !self.tabs[i].chosen || none {
                             self.tabs[i].pending = Some((names.clone(), rename && i == self.cur));
                         }
                     }

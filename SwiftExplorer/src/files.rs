@@ -78,6 +78,10 @@ pub enum What {
     Delete,
     Create,
     Read,
+    /// From the cloud, to have it here.
+    Download,
+    /// Something in a zip, or the whole of it.
+    Zip,
     /// The destination is inside the folder being copied.
     Inside,
     /// A folder Windows needs.
@@ -134,6 +138,8 @@ pub struct Live {
     pub all_bytes: AtomicU64,
     /// The totals are known.
     pub counted: AtomicBool,
+    /// A file is coming from the cloud. The totals are about that, and it can't pause.
+    pub fetching: AtomicBool,
     pub paused: AtomicBool,
     pub cancel: Arc<AtomicBool>,
     pub head: Mutex<String>,
@@ -1430,54 +1436,107 @@ impl Ui for Quiet {
 /// Do a whole operation. With `look` it can show progress and ask questions.
 pub fn perform(look: Option<Look>, op: Op) -> OpDone {
     BUSY.fetch_add(1, Relaxed);
-    let op = for_windows(op);
+    let owner = look.map(|l| HWND(l.owner as _));
     let r = match (paths_of(&op), look) {
-        (None, l) => shell::perform(l.map(|l| HWND(l.owner as _)), op),
-        (Some(job), None) => carry_out(job, &Quiet, &Live::default()),
-        (Some(job), Some(l)) => jobs::run(l, move |ui, live| {
-            let mut d = carry_out(job, ui, live);
-            // The window has already said what went wrong.
-            if d.error.is_some() {
-                d.error = Some(err(1223));
-            }
-            d
-        }),
+        (None, _) => shell::perform(owner, op),
+        (Some(job), None) => match prepare(job, &Quiet, &Live::default()) {
+            Ready::Ours(job) => carry_out(job, &Quiet, &Live::default()),
+            Ready::Windows(op) => shell::perform(None, op),
+            Ready::No => none(),
+        },
+        (Some(job), Some(l)) => {
+            let left = Arc::new(Mutex::new(None));
+            let to = left.clone();
+            let d = jobs::run(l, move |ui, live| {
+                let mut d = match prepare(job, ui, live) {
+                    Ready::Ours(job) => carry_out(job, ui, live),
+                    Ready::Windows(op) => {
+                        *to.lock().unwrap() = Some(op);
+                        none()
+                    }
+                    Ready::No => none(),
+                };
+                // The window has already said what went wrong.
+                if d.error.is_some() {
+                    d.error = Some(err(1223));
+                }
+                d
+            });
+            // Windows has a window of its own, so ours has gone first.
+            let op = left.lock().unwrap().take();
+            op.map_or(d, |op| shell::perform(owner, op))
+        }
     };
     BUSY.fetch_sub(1, Relaxed);
     r
 }
+fn none() -> OpDone {
+    OpDone { undo: vec![], created: vec![], error: Some(err(1223)) }
+}
+
+enum Ready {
+    Ours(Do),
+    /// Only Windows can do this one.
+    Windows(Op),
+    /// Cancelled, or a zip could not be downloaded.
+    No,
+}
+/// What an operation on zips needs first. This reads them, which for one that
+/// is online-only means downloading it, so it is part of the work: there is a
+/// window by then that shows it and can cancel it.
+fn prepare(job: Do, ui: &dyn Ui, live: &Live) -> Ready {
+    let mut zips: Vec<String> = match &job {
+        Do::Unzip { zip, .. } | Do::Zip { zip, .. } => vec![zip.clone()],
+        Do::Take { items, to, .. } => {
+            let far = items.iter().filter(|p| meta(p).is_err()).chain([to]);
+            far.filter_map(|p| archive::inside(p)).map(|x| x.0).collect()
+        }
+        _ => return Ready::Ours(job),
+    };
+    zips.sort();
+    zips.dedup();
+    for z in &zips {
+        while let Err(error) = crate::cloud::fetch(z, live) {
+            let what = Trouble { what: What::Download, path: z.clone(), error, who: vec![], admin: false };
+            if live.stopped() || ui.trouble(&what) != Answer::Retry {
+                return Ready::No;
+            }
+        }
+    }
+    for_windows(job)
+}
 
 /// Zips with a password, or packed in a rare way, are left to Windows, which
 /// can ask for the password.
-fn for_windows(op: Op) -> Op {
+fn for_windows(job: Do) -> Ready {
     let can = |v: &[String]| {
         let mut zips: std::collections::HashMap<String, Vec<String>> = Default::default();
         v.iter().filter_map(|p| archive::inside(p)).for_each(|(z, m)| zips.entry(z).or_default().push(m));
         zips.iter().all(|(z, m)| archive::can(z, m))
     };
     let pidls = |v: &[String]| v.iter().filter_map(|p| Pidl::parse(p).ok()).collect();
-    match op {
+    match job {
         // A zip that is itself being copied is only a file.
-        Op::Take { items, to, cut } => {
+        Do::Take { items, to, cut } => {
             let far: Vec<String> = items.iter().filter(|p| meta(p).is_err()).cloned().collect();
             if can(&far) {
-                return Op::Take { items, to, cut };
+                return Ready::Ours(Do::Take { items, to, cut });
             }
             let items = pidls(&items);
-            if cut { Op::Move { items, to } } else { Op::Copy { items, to } }
+            Ready::Windows(if cut { Op::Move { items, to } } else { Op::Copy { items, to } })
         }
-        Op::Unzip { zip, to } => {
+        Do::Unzip { zip, to } => {
             let to = split(&to).map_or(to.clone(), |(d, n)| shell::free_name(&d, &n, ""));
             if can(std::slice::from_ref(&zip)) || std::fs::create_dir(long(&to)).is_err() {
-                return Op::Unzip { zip, to };
+                return Ready::Ours(Do::Unzip { zip, to });
             }
             let top: Vec<String> = archive::list(&zip, "")
                 .ok()
                 .flatten()
                 .map_or(vec![], |(_, v)| v.into_iter().map(|v| v.parse).collect());
-            Op::Copy { items: pidls(&top), to }
+            Ready::Windows(Op::Copy { items: pidls(&top), to })
         }
-        op => op,
+        job => Ready::Ours(job),
     }
 }
 
@@ -1553,6 +1612,11 @@ fn short(p: &str) -> String {
 fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
     let out = Mutex::new(Outcome::default());
     let ask = |src: String, dst: String, names| Task { src, dst, names, pick: None };
+    let say = |zip: &str, error: &Error| {
+        if !live.stopped() {
+            ui.trouble(&Trouble { what: What::Zip, path: zip.into(), error: error.clone(), who: vec![], admin: false });
+        }
+    };
     match job {
         Do::Put { mut act, items, to } => {
             let here = real(&to);
@@ -1597,7 +1661,10 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
                     o.undo.push(Undo::Remove { at: to.clone() });
                     o.created.push(to);
                 }
-                Err(e) => o.error = Some(e),
+                Err(e) => {
+                    say(&zip, &e);
+                    o.error = Some(e);
+                }
             }
         }
         Do::Zip { zip, edit, ask, made } => {
@@ -1609,7 +1676,10 @@ fn carry_out(job: Do, ui: &dyn Ui, live: &Live) -> OpDone {
                 let mut o = out.lock().unwrap();
                 match r {
                     Ok(()) => o.created = made,
-                    Err(e) => o.error = Some(e),
+                    Err(e) => {
+                        say(&zip, &e);
+                        o.error = Some(e);
+                    }
                 }
             }
         }

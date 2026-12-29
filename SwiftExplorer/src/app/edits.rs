@@ -186,6 +186,12 @@ impl App {
                 }
             };
             let suffix = real(i).strip_prefix(&shown).unwrap_or_default().to_string();
+            // What the item will be known by, so that it stays selected if it still is.
+            let known = |j: usize, n: &str| {
+                let old = t.id(j);
+                let new = format!("{}{n}", &old[..old.rfind('\\').map_or(0, |p| p + 1)]);
+                (old, new)
+            };
             let sel = t.selected();
             if let Some((zip, members)) = self.sel_members() {
                 let many = members.len() > 1;
@@ -211,9 +217,12 @@ impl App {
                     return;
                 }
                 let made = to.iter().map(|n| shell::join(&t.loc.path, n)).collect();
+                let renamed = sel.iter().zip(&to).map(|(&j, n)| known(j, n)).collect();
                 let edit = archive::Edit { rename: members.into_iter().zip(to).collect(), ..Default::default() };
+                self.tab().renamed = renamed;
                 return self.operate(Op::Zip { zip, edit, ask: vec![], made }, false);
             }
+            let mut renamed = vec![];
             let items: Vec<(Pidl, String)> = if sel.len() > 1 && t.sel[i] {
                 // Several items: "name (1)", "name (2)", each keeping its extension.
                 let stem = new
@@ -226,9 +235,14 @@ impl App {
                 sel.iter()
                     .filter_map(|&j| Some((j, at(j)?)))
                     .enumerate()
-                    .map(|(k, (j, p))| (p, format!("{stem} ({}){}", k + 1, ext(j))))
+                    .map(|(k, (j, p))| {
+                        let n = format!("{stem} ({}){}", k + 1, ext(j));
+                        renamed.push(known(j, &n));
+                        (p, n)
+                    })
                     .collect()
             } else {
+                renamed.push(known(i, &format!("{new}{suffix}")));
                 Pidl::parse(&t.path(i))
                     .ok()
                     .or_else(|| t.virt.get(i).map(|v| v.pidl.clone()))
@@ -236,11 +250,8 @@ impl App {
                     .into_iter()
                     .collect()
             };
-            let one = items.len() == 1;
+            self.tab().renamed = renamed;
             self.operate(Op::Rename(items), false);
-            if one && then == 0 {
-                self.tab().pending = Some((vec![format!("{new}{suffix}")], false));
-            }
         } else if !t.searching {
             let c = self.cur;
             self.load(c); // pick up anything that changed while editing

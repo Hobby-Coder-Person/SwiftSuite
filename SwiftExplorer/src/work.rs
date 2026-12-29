@@ -38,6 +38,8 @@ pub struct NavItem {
 #[derive(Clone, Copy, PartialEq)]
 pub enum OpKind {
     Do,
+    /// As `Do`, with items that only get another name.
+    Rename,
     Undo,
     Redo,
 }
@@ -58,6 +60,12 @@ pub enum Msg {
         tab: u64,
         generation: u64,
         result: Result<Loaded, String>,
+    },
+    /// What a tab that still has nothing to show is waiting for.
+    Waiting {
+        tab: u64,
+        generation: u64,
+        text: String,
     },
     /// The address turned out to be a file: open it.
     IsFile {
@@ -189,7 +197,9 @@ fn reason(e: &windows_core::Error) -> String {
 pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: Arc<AtomicBool>) {
     std::thread::spawn(move || {
         let send = |result| tx.send(Msg::Loaded { tab, generation, result });
-        if loc.fs {
+        // Trying a zip as a folder would download one that is online-only.
+        let zip = || archive::looks(&loc.path) && archive::inside(&loc.path).is_some();
+        if loc.fs && !zip() {
             let start = Instant::now();
             let mut last = start;
             let r = engine::list_dir(&loc.path, &cancel, |l| {
@@ -208,7 +218,7 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
                 Err(_) if cancel.load(Relaxed) => return,
                 Err(e) => {
                     let is_file = std::fs::metadata(&loc.path).is_ok_and(|m| m.is_file());
-                    if !is_file && !(archive::looks(&loc.path) && archive::inside(&loc.path).is_some()) {
+                    if !is_file {
                         return send(Err(reason(&e)));
                     }
                 }
@@ -220,6 +230,13 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
             return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: None }));
         }
         if let Some((z, at)) = archive::inside(&loc.path) {
+            let say = |text| tx.send(Msg::Waiting { tab, generation, text });
+            if let Err(e) = bring(&z, &cancel, &say) {
+                if !cancel.load(Relaxed) {
+                    send(Err(format!("This zip file can't be downloaded. {}", e.message().trim())));
+                }
+                return;
+            }
             match archive::list(&z, &at) {
                 Ok(Some((list, virt))) => {
                     return send(Ok(Loaded { list, virt, sync: false, fs: false, partial: false, zip: Some(z) }));
@@ -278,6 +295,29 @@ pub fn load(tx: Tx, tab: u64, generation: u64, loc: Loc, cols: Vec<u8>, cancel: 
             Err(e) => send(Err(reason(&e))),
         }
     });
+}
+
+/// Download an online-only file, saying how far it is. Leaving for another
+/// folder stops that.
+fn bring(path: &str, cancel: &Arc<AtomicBool>, say: &dyn Fn(String)) -> windows_core::Result<()> {
+    let live = crate::files::Live { cancel: cancel.clone(), ..Default::default() };
+    std::thread::scope(|s| {
+        let t = s.spawn(|| crate::cloud::fetch(path, &live));
+        let mut said = String::new();
+        while !t.is_finished() {
+            std::thread::sleep(Duration::from_millis(10));
+            if live.fetching.load(Relaxed) {
+                let (n, all) = (live.bytes.load(Relaxed), live.all_bytes.load(Relaxed));
+                let size = engine::format_bytes;
+                let text = format!("Downloading from the cloud: {} of {}", size(n), size(all));
+                if text != said {
+                    say(text.clone());
+                    said = text;
+                }
+            }
+        }
+        t.join().unwrap_or_else(|_| Err(crate::files::err(1223)))
+    })
 }
 
 /// A zip changes when something in its folder does.

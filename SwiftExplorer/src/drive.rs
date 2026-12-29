@@ -330,6 +330,18 @@ pub fn address(path: &str, web: bool) -> Result<String, String> {
 pub fn thumbnail(path: &str) -> Result<String, String> {
     ask(&["thumb", path])
 }
+/// How many bytes of a file on its way down are here, by what SwiftDrive says.
+pub fn coming(path: &str) -> Option<u64> {
+    down(&ask(&["moves"]).ok()?, path)
+}
+fn down(moves: &str, path: &str) -> Option<u64> {
+    let p = path.to_lowercase();
+    moves.lines().find_map(|l| {
+        let w: Vec<&str> = l.splitn(4, '\t').collect();
+        let [way, done, _, rel] = w[..] else { return None };
+        (way == "down" && p.ends_with(&format!("\\{}", rel.to_lowercase()))).then(|| done.parse().ok())?
+    })
+}
 /// Whether the service can be expected to have a picture of this kind of file.
 pub fn pictured(ext: &str) -> bool {
     matches!(
@@ -417,6 +429,13 @@ mod tests {
         assert_eq!(of("D:\\Cloud\\A\\new.txt"), Some(CloudState::Syncing));
         assert_eq!(of("D:\\Cloud"), None);
         assert_eq!(of("D:\\Cloud\\A\\other.txt"), None);
+    }
+    #[test]
+    fn progress_of_one_download() {
+        let s = "up\t5\t9\tA\\x.zip\ndown\t70\t90\tA\\X.zip\ndown\t1\t2\tA\\xx.zip";
+        assert_eq!(down(s, "D:\\Cloud\\a\\x.zip"), Some(70));
+        assert_eq!(down(s, "D:\\Cloud\\x.zip"), None);
+        assert_eq!(down("", "D:\\Cloud\\x.zip"), None);
     }
     #[test]
     fn names_that_would_break_a_request_are_refused() {

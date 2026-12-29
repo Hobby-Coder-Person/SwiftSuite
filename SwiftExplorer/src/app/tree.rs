@@ -177,7 +177,7 @@ impl App {
         }
         if let Ok(d) = Pidl::parse(&p) {
             self.moved = Some((p, shell::join(&dir, &new)));
-            self.begin(Op::Rename(vec![(d, new)]), OpKind::Do, false, dir);
+            self.begin(Op::Rename(vec![(d, new)]), OpKind::Rename, false, dir);
         }
     }
     /// Name a drive. Windows lets only administrators do that to fixed ones.

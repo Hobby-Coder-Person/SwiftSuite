@@ -1,8 +1,16 @@
 //! Cloud-file (OneDrive and other sync providers) state, derived from directory
 //! enumeration data alone: no per-file open, no shell property query.
+use crate::files::Live;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_NOT_A_CLOUD_FILE, WAIT_TIMEOUT};
 use windows::Win32::Storage::CloudFilters::*;
 use windows::Win32::Storage::FileSystem::*;
-use windows_core::PCWSTR;
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows_core::{PCWSTR, Result};
 
 pub const ATTR_OFFLINE: u32 = 0x1000;
 pub const ATTR_PINNED: u32 = 0x0008_0000;
@@ -137,6 +145,109 @@ pub fn in_sync_root(path: &str) -> bool {
             None,
         )
         .is_ok()
+    }
+}
+
+/// The size of a file that opening would first download. Asks without opening it.
+fn online(path: &str) -> Option<u64> {
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(crate::files::long(path)).ok()?;
+    (m.is_file() && m.file_attributes() & (ATTR_RECALL_ON_DATA | ATTR_RECALL_ON_OPEN) != 0).then_some(m.len())
+}
+/// How much of a file is on the disk.
+fn arrived(path: &str) -> u64 {
+    let w = crate::engine::extended(path);
+    let mut high = 0;
+    let low = unsafe { GetCompressedFileSizeW(PCWSTR(w.as_ptr()), Some(&mut high)) };
+    if low == INVALID_FILE_SIZE { 0 } else { (high as u64) << 32 | low as u64 }
+}
+
+/// Have the whole file here before it is read. Just opening one that is
+/// online-only can take as long as its download, with nothing to see and no
+/// way to stop. Asked for like this, it can be followed and cancelled.
+pub fn fetch(path: &str, live: &Live) -> Result<()> {
+    let Some(size) = online(path) else { return Ok(()) };
+    let name = crate::shell::split(path).map_or_else(|| path.to_string(), |x| x.1);
+    *live.head.lock().unwrap() = "Downloading from the cloud".into();
+    *live.name.lock().unwrap() = name;
+    live.all_bytes.store(size, Relaxed);
+    live.all_files.store(1, Relaxed);
+    live.fetching.store(true, Relaxed);
+    live.counted.store(true, Relaxed);
+
+    // Asking how far it is may itself take a while, so nothing waits for that.
+    let got = Arc::new((AtomicU64::new(0), AtomicBool::new(false)));
+    std::thread::spawn({
+        let (path, got) = (path.to_string(), got.clone());
+        move || {
+            while !got.1.load(Relaxed) {
+                let n = match arrived(&path) {
+                    0 => crate::drive::coming(&path).unwrap_or(0),
+                    n => n,
+                };
+                got.0.fetch_max(n, Relaxed);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    });
+    let r = hydrate(path, &|| {
+        live.bytes.store(got.0.load(Relaxed).min(size), Relaxed);
+        live.stopped()
+    });
+    got.1.store(true, Relaxed);
+    // What comes next counts from the start.
+    live.counted.store(false, Relaxed);
+    live.fetching.store(false, Relaxed);
+    [&live.bytes, &live.all_bytes, &live.all_files].iter().for_each(|n| n.store(0, Relaxed));
+    live.name.lock().unwrap().clear();
+    if live.stopped() { Err(crate::files::err(1223)) } else { r }
+}
+/// Ask the provider for all of a file. `stop` is called often, and ends it with true.
+fn hydrate(path: &str, stop: &dyn Fn() -> bool) -> Result<()> {
+    /// Windows writes here until the request has ended.
+    struct Request {
+        at: OVERLAPPED,
+        _file: OwnedHandle,
+        _done: OwnedHandle,
+    }
+    let w = crate::engine::extended(path);
+    unsafe {
+        // Only this much access does not start a download by itself.
+        let file = CreateFileW(
+            PCWSTR(w.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED,
+            None,
+        )?;
+        let file_owner = OwnedHandle::from_raw_handle(file.0);
+        let done = CreateEventW(None, true, false, None)?;
+        let mut q = Box::new(Request {
+            at: OVERLAPPED { hEvent: done, ..Default::default() },
+            _file: file_owner,
+            _done: OwnedHandle::from_raw_handle(done.0),
+        });
+        match CfHydratePlaceholder(file, 0, -1, CF_HYDRATE_FLAG_NONE, Some(&mut q.at)) {
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {}
+            // Kept elsewhere in some other way: reading it will have to do.
+            Err(e) if e.code() == ERROR_NOT_A_CLOUD_FILE.to_hresult() => return Ok(()),
+            r => return r,
+        }
+        let mut since: Option<Instant> = None;
+        while WaitForSingleObject(done, 50) == WAIT_TIMEOUT {
+            if !stop() {
+                continue;
+            }
+            let _ = CancelIoEx(file, Some(&q.at));
+            if since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) {
+                std::mem::forget(q); // it may still be written to
+                return Err(crate::files::err(1223));
+            }
+        }
+        let mut n = 0;
+        GetOverlappedResult(file, &q.at, &mut n, false)
     }
 }
 

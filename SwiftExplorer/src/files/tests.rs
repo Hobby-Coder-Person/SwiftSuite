@@ -569,6 +569,23 @@ fn members(z: &str) -> Vec<String> {
     v
 }
 
+/// A zip that can't be read is said to be so, not just left unpacked.
+#[test]
+fn a_damaged_zip_is_reported() {
+    let d = dir("zipnot", false);
+    let (z, to) = (format!("{d}\\z.zip"), format!("{d}\\z"));
+    put(&z, "this is not a zip");
+    let ui = script(None, Answer::Cancel);
+    let live = Live::default();
+    let Ready::Ours(job) = prepare(Do::Unzip { zip: z.clone(), to: to.clone() }, &ui, &live) else { panic!() };
+    // The zip is on this disk, so nothing is said about a download.
+    assert!(!live.counted.load(Relaxed) && live.head.lock().unwrap().is_empty());
+    assert!(carry_out(job, &ui, &live).error.is_some());
+    assert_eq!(ui.asked.lock().unwrap().len(), 1);
+    assert!(meta(&to).is_err());
+    wipe(&d);
+}
+
 #[test]
 fn out_of_a_zip_and_back() {
     let d = dir("zipout", false);

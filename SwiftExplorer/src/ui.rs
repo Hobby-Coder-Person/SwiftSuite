@@ -648,7 +648,7 @@ impl App {
         if t.order.is_empty() {
             let m = match &t.error {
                 Some(e) => e.clone(),
-                None if t.loading => String::new(),
+                None if t.loading => t.waiting.clone(),
                 None if t.filter.is_some() => "No items match the filter.".into(),
                 None if t.searching => "No items match your search.".into(),
                 None => "This folder is empty.".into(),

@@ -514,6 +514,9 @@ impl App {
         } else {
             self.target(x, y)
         };
+        if !keyboard && (self.renaming.is_some() || self.renaming_node.is_some()) {
+            self.commit_rename(0); // before the selection it is about changes
+        }
         let dir = self.tabs[self.cur].loc.path.clone();
         match h {
             Some(Hit::Item(p)) => {
@@ -578,6 +581,7 @@ impl App {
             Some(Hit::Body) => {
                 if !keyboard {
                     self.tab().clear_sel();
+                    self.tab().chosen = true;
                 }
                 if dir == BACKGROUNDS {
                     let rows = self.back_menu().rows;

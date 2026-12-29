@@ -176,6 +176,8 @@ impl Ui for Asker {
             What::Delete => format!("\u{201C}{name}\u{201D} can't be deleted"),
             What::Create => format!("\u{201C}{name}\u{201D} can't be created here"),
             What::Read => format!("\u{201C}{name}\u{201D} can't be opened"),
+            What::Download => format!("\u{201C}{name}\u{201D} can't be downloaded"),
+            What::Zip => format!("\u{201C}{name}\u{201D} can't be unpacked or changed"),
             What::Inside => "A folder can't be put inside itself".into(),
             What::Vital => format!("Windows needs \u{201C}{name}\u{201D}"),
             What::Space(..) => "Not enough space".into(),
@@ -200,7 +202,8 @@ impl Ui for Asker {
         };
         let (mut buttons, tick) = match t.what {
             What::Space(..) => (vec![("Continue anyway", 1), ("Cancel", 0)], None),
-            What::Inside | What::Vital => (vec![("OK", 2)], None),
+            What::Inside | What::Vital | What::Zip => (vec![("OK", 2)], None),
+            What::Download => (vec![("Try again", 1), ("Cancel", 0)], None),
             _ => (vec![("Try again", 1), ("Skip", 2), ("Cancel", 0)], Some("Skip all like this")),
         };
         if t.admin {
@@ -391,6 +394,8 @@ struct Win {
     last: (Instant, u64),
     speeds: Vec<f32>,
     speed: f64,
+    /// These are about a download, not about the work itself.
+    fetching: bool,
     bar: Option<ITaskbarList3>,
     height: f32,
 }
@@ -483,6 +488,7 @@ impl Win {
                 last: (Instant::now(), 0),
                 speeds: vec![],
                 speed: 0.0,
+                fetching: false,
                 bar: CoCreateInstance(&TaskbarList, None, CLSCTX_ALL).ok(),
                 height: 0.0,
             };
@@ -636,6 +642,12 @@ impl Win {
             return;
         }
         let l = &self.live;
+        if l.fetching.load(Relaxed) != self.fetching {
+            self.fetching = !self.fetching;
+            self.speeds.clear();
+            self.last = (Instant::now(), l.bytes.load(Relaxed));
+            return;
+        }
         let n = if l.all_bytes.load(Relaxed) > 0 || !l.counted.load(Relaxed) {
             l.bytes.load(Relaxed)
         } else {
@@ -644,7 +656,8 @@ impl Win {
         let v = n.saturating_sub(self.last.1) as f64 / dt;
         self.last = (Instant::now(), n);
         self.speed = if self.speeds.is_empty() { v } else { self.speed * 0.85 + v * 0.15 };
-        self.speeds.push(v as f32);
+        // Downloads come in large pieces with nothing in between.
+        self.speeds.push(if self.fetching { self.speed } else { v } as f32);
         if self.speeds.len() > 440 {
             // Keep the whole history by halving its detail.
             self.speeds = self.speeds.chunks(2).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
@@ -864,7 +877,10 @@ impl Win {
             p.map_or("Counting\u{2026}".into(), |p| format!("{:.0}% complete", p * 100.0))
         };
         self.g.text(&head, r(20.0, 36.0, 280.0, 26.0), F::Title, t.text);
-        self.button(r(w - 196.0, 34.0, 84.0, 28.0), if paused { "Continue" } else { "Pause" }, H::Pause, false, false);
+        if !l.fetching.load(Relaxed) {
+            let label = if paused { "Continue" } else { "Pause" };
+            self.button(r(w - 196.0, 34.0, 84.0, 28.0), label, H::Pause, false, false);
+        }
         self.button(r(w - 104.0, 34.0, 84.0, 28.0), "Cancel", H::Stop, false, false);
         let q = r(20.0, 74.0, w - 40.0, 78.0);
         self.g.round(q, 4.0, t.field);

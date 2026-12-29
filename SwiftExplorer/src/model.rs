@@ -424,6 +424,8 @@ pub struct Tab {
     pub searching: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// What takes so long, while there is nothing to show yet.
+    pub waiting: String,
     pub note: String,
     pub generation: u64,
     pub cancel: Arc<AtomicBool>,
@@ -433,6 +435,8 @@ pub struct Tab {
     pub sizes: bool,
     /// Names to select, and whether to start renaming, once loaded.
     pub pending: Option<(Vec<String>, bool)>,
+    /// Items being given another name: what `adopt` knows them by, before and after.
+    pub renamed: Vec<(String, String)>,
     /// How far it was scrolled and what had the focus in places left behind.
     pub places: HashMap<String, (f32, Option<String>)>,
     /// How far to scroll once loaded, for a tab from another window.
@@ -476,6 +480,7 @@ impl Tab {
             searching: false,
             loading: true,
             error: None,
+            waiting: String::new(),
             note: String::new(),
             generation: 0,
             cancel: Default::default(),
@@ -484,6 +489,7 @@ impl Tab {
             folder_states: HashMap::new(),
             sizes: false,
             pending: None,
+            renamed: vec![],
             places: HashMap::new(),
             restore: None,
             folded: HashSet::new(),
@@ -686,23 +692,46 @@ impl Tab {
         (0..n).map(|k| (from + k) % n).find(|&p| self.list.leaf(self.order[p] as usize).to_lowercase().starts_with(&s))
     }
 
+    /// What tells an item apart when the list is read again.
+    pub fn id(&self, i: usize) -> String {
+        self.virt.get(i).map_or_else(|| self.list.name(i), |v| v.parse.clone())
+    }
     /// Replace the contents, keeping selection, focus and scroll by name.
     pub fn adopt(&mut self, list: Listing, virt: Vec<VirtualItem>, hidden: bool, superhidden: bool) {
         // Two things in the Recycle Bin can have the same name, so what was
         // selected is told apart by its full path there.
         let by_name = self.pending.is_some();
-        let id =
-            |t: &Tab, i: usize| t.virt.get(i).filter(|_| !by_name).map_or_else(|| t.list.name(i), |v| v.parse.clone());
-        let keep: std::collections::HashSet<String> = match &self.pending {
+        let id = |t: &Tab, i: usize| if by_name { t.list.name(i) } else { t.id(i) };
+        let mut keep: HashSet<String> = match &self.pending {
             Some((n, _)) => n.iter().cloned().collect(),
             None => self.selected().into_iter().map(|i| id(self, i)).collect(),
         };
-        let focus = match &self.pending {
+        let mut focus = match &self.pending {
             Some((n, _)) => n.first().cloned(),
             None => self.at(self.focus).map(|i| id(self, i)),
         };
+        let all = |t: &Tab| (0..t.list.len()).map(|i| t.id(i)).collect::<HashSet<_>>();
+        let before = if self.renamed.is_empty() { HashSet::new() } else { all(self) };
         self.list = Arc::new(list);
         self.virt = Arc::new(virt);
+        if !self.renamed.is_empty() {
+            // Under its new name an item is what it was: selected if it still
+            // was, and not if something else has been clicked since.
+            let after = all(self);
+            self.renamed.retain(|(old, new)| {
+                let there = before.contains(old) && !before.contains(new);
+                if !there || after.contains(old) || !after.contains(new) {
+                    return true;
+                }
+                if keep.remove(old) {
+                    keep.insert(new.clone());
+                }
+                if focus.as_ref() == Some(old) {
+                    focus = Some(new.clone());
+                }
+                false
+            });
+        }
         self.arrange(hidden, superhidden);
         self.sel = vec![false; self.list.len()];
         self.sel_count = 0;
@@ -1327,6 +1356,47 @@ mod tests {
         t.pending = Some((vec!["s.txt".into()], false));
         t.adopt(listing(&["r.txt", "r.txt", "s.txt"]), all(), false, false);
         assert_eq!(t.path(t.selected()[0]), "C:\\bin\\3");
+    }
+
+    /// A new name is no reason to select the item again once something else,
+    /// or nothing, was clicked.
+    #[test]
+    fn renaming_keeps_the_selection_as_it_is() {
+        let names = |t: &Tab| t.selected().into_iter().map(|i| t.list.name(i)).collect::<Vec<_>>();
+        let start = |of: usize| {
+            let mut t = tab(&["a", "b", "c"], View::Details);
+            t.select(of, false, false);
+            t.renamed = vec![("a".into(), "z".into())];
+            t
+        };
+        // Read once more before it has its new name, then with it.
+        let end = |t: &mut Tab| {
+            t.adopt(listing(&["a", "b", "c"]), vec![], false, false);
+            t.adopt(listing(&["b", "c", "z"]), vec![], false, false);
+            assert!(t.renamed.is_empty());
+        };
+        let mut t = start(0);
+        end(&mut t);
+        assert_eq!((names(&t), t.focus), (vec!["z".to_string()], 2));
+        // Clicked beside the list: nothing is selected, but the arrow keys go on from there.
+        let mut t = start(0);
+        t.clear_sel();
+        end(&mut t);
+        assert_eq!((t.sel_count, t.focus), (0, 2));
+        // Clicked another one, alone and with Ctrl.
+        let mut t = start(0);
+        t.select(1, false, false);
+        end(&mut t);
+        assert_eq!((names(&t), t.focus), (vec!["b".to_string()], 0));
+        let mut t = start(0);
+        t.select(1, true, false);
+        end(&mut t);
+        assert_eq!(names(&t), ["b", "z"]);
+        // The name was taken by something else.
+        let mut t = start(0);
+        t.renamed = vec![("a".into(), "b".into())];
+        t.adopt(listing(&["b", "c"]), vec![], false, false);
+        assert_eq!(t.sel_count, 0);
     }
 
     #[test]

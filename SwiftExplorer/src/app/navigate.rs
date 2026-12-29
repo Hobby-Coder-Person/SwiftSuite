@@ -136,6 +136,8 @@ impl App {
         t.props.clear();
         t.asked.clear();
         t.folded.clear();
+        t.renamed.clear();
+        t.waiting.clear();
         t.list = Default::default();
         t.virt = Default::default();
         t.order.clear();
@@ -208,6 +210,8 @@ impl App {
         t.note.clear();
         t.error = None;
         t.watch.store(true, Relaxed);
+        t.renamed.clear();
+        t.waiting.clear();
         t.list = Default::default();
         t.virt = Default::default();
         (t.scroll, t.pan) = (0.0, 0.0);

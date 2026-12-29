@@ -81,6 +81,7 @@ impl App {
             Hit::Body => {
                 if !c && !s {
                     self.tab().clear_sel();
+                    self.tab().chosen = true;
                     self.sel_changed();
                 }
                 let base = self.tab().sel.clone();
