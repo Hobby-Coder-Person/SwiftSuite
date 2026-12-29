@@ -105,6 +105,25 @@ pub fn stat_file(f: &File) -> io::Result<Stat> {
         })
     }
 }
+/// Whether the file behind an open handle was deleted, or taken out of the folder `root`. An open
+/// handle keeps a deleted file alive, and follows one that goes to the Recycle Bin. Says no in doubt.
+pub fn left(f: &File, path: &Path, root: &Path) -> bool {
+    let mut i = FILE_STANDARD_INFO::default();
+    let ok =
+        unsafe { GetFileInformationByHandleEx(h(f), FileStandardInfo, &mut i as *mut _ as _, size_of_val(&i) as u32) };
+    if ok.is_ok() && i.DeletePending != 0 {
+        return true;
+    }
+    let at = |f: &File| {
+        let mut b = vec![0u16; 32768];
+        let n = unsafe { GetFinalPathNameByHandleW(h(f), &mut b, FILE_NAME_NORMALIZED) } as usize;
+        (n > 0 && n < b.len()).then(|| String::from_utf16_lossy(&b[..n]).to_lowercase())
+    };
+    let (Some(now), Some(root)) = (at(f), open_meta(root, false).ok().and_then(|r| at(&r))) else { return false };
+    let inside = now.strip_prefix(root.trim_end_matches('\\')).is_some_and(|r| r.starts_with('\\'));
+    // A file with several names may be known by one outside.
+    !inside && !matches!((stat(path), stat_file(f)), (Ok(a), Ok(b)) if a.fid == b.fid)
+}
 pub fn stat(p: &Path) -> io::Result<Stat> {
     stat_file(&open_meta(p, false)?)
 }
@@ -397,9 +416,12 @@ pub fn revert(p: &Path) -> io::Result<()> {
 
 /// Where the file with this NTFS ID is now.
 pub fn path_of_fid(root: &Path, fid: i64) -> Option<std::path::PathBuf> {
+    path_on(&open_meta(root, false).ok()?, fid)
+}
+/// The same, with something open on the drive in question: quicker for many files.
+pub fn path_on(r: &File, fid: i64) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::FromRawHandle;
-    let r = open_meta(root, false).ok()?;
     let d = FILE_ID_DESCRIPTOR {
         dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
         Type: FileIdType,
@@ -407,7 +429,7 @@ pub fn path_of_fid(root: &Path, fid: i64) -> Option<std::path::PathBuf> {
     };
     unsafe {
         let f = OpenFileById(
-            h(&r),
+            h(r),
             &d,
             FILE_READ_ATTRIBUTES.0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -453,6 +475,18 @@ pub fn register(root: &Path) -> io::Result<()> {
         HardLink: CF_HARDLINK_POLICY_ALLOWED,
         PlaceholderManagement: CF_PLACEHOLDER_MANAGEMENT_POLICY_DEFAULT,
     };
+    // Leave a good registration alone: Windows can refuse to renew it, and then deletes it. It does
+    // so from the moment a program changes the folder in a file transaction until Windows restarts.
+    let same = with_info(root, |i| {
+        name(i) == "SwiftDrive"
+            && i.HydrationPolicy == p.Hydration
+            && i.PopulationPolicy == p.Population
+            && i.InSyncPolicy == p.InSync
+            && i.HardLinkPolicy == p.HardLink
+    });
+    if same == Some(true) {
+        return Ok(());
+    }
     let mut tries = 0;
     loop {
         match unsafe {
@@ -466,7 +500,11 @@ pub fn register(root: &Path) -> io::Result<()> {
             )
         } {
             // "Element not found": another root was being registered at the same moment.
-            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() && tries < 10 => {
+            // "Access is denied": see above; it is also said while another program has the old record open.
+            Err(e)
+                if (e.code() == ERROR_NOT_FOUND.to_hresult() || e.code() == ERROR_ACCESS_DENIED.to_hresult())
+                    && tries < 10 =>
+            {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(50 * tries));
             }
@@ -478,14 +516,20 @@ pub fn unregister(root: &Path) -> io::Result<()> {
     let w = wide(root);
     unsafe { CfUnregisterSyncRoot(PCWSTR(w.as_ptr())) }.map_err(err)
 }
-/// Who syncs this folder, if anyone.
-pub fn provider(p: &Path) -> Option<String> {
+/// What Windows has on record about the synced folder that `p` is in, if any.
+fn with_info<T>(p: &Path, f: impl FnOnce(&CF_SYNC_ROOT_STANDARD_INFO) -> T) -> Option<T> {
     let w = wide(p);
     let mut b = vec![0u64; 512];
     unsafe {
         CfGetSyncRootInfoByPath(PCWSTR(w.as_ptr()), CF_SYNC_ROOT_INFO_STANDARD, b.as_mut_ptr() as _, 4096, None)
             .ok()?;
-        let i = &*(b.as_ptr() as *const CF_SYNC_ROOT_STANDARD_INFO);
-        Some(String::from_utf16_lossy(&i.ProviderName).trim_end_matches('\0').to_owned())
+        Some(f(&*(b.as_ptr() as *const CF_SYNC_ROOT_STANDARD_INFO)))
     }
+}
+fn name(i: &CF_SYNC_ROOT_STANDARD_INFO) -> String {
+    String::from_utf16_lossy(&i.ProviderName).trim_end_matches('\0').to_owned()
+}
+/// Who syncs this folder, if anyone.
+pub fn provider(p: &Path) -> Option<String> {
+    with_info(p, name)
 }

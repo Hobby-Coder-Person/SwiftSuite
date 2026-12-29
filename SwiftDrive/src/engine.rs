@@ -4,7 +4,7 @@
 //! doubled or missing without harm.
 use crate::cf::{self, Stat};
 use crate::db::{Db, Item, LOCAL, NEW, STALE};
-use crate::graph::{Error, FRAGMENT, Graph, Page, Remote, Res, SIMPLE_MAX, Target};
+use crate::graph::{Error, FRAGMENT, Graph, Move, Page, Remote, Res, SIMPLE_MAX, Target};
 use crate::hash::{self, QuickXor};
 use crate::{hydrate, log, rules, time, trace, watch};
 use std::cmp::Reverse;
@@ -273,18 +273,27 @@ pub fn start(cfg: Config, graph: Arc<Graph>, dbfile: &Path) -> Result<Handle, St
     let mut cfg = cfg;
     let real = std::fs::canonicalize(&cfg.root).map_err(|x| e(&x))?;
     cfg.root = real.to_string_lossy().trim_start_matches(r"\\?\").into();
-    match cf::provider(&cfg.root) {
-        Some(p) if p != "SwiftDrive" => return Err(format!("{} already belongs to {p}", cfg.root.display())),
-        _ => {}
+    let owner = cf::provider(&cfg.root);
+    if let Some(p) = owner.as_deref().filter(|p| !p.is_empty() && *p != "SwiftDrive") {
+        return Err(format!("{} already belongs to {p}", cfg.root.display()));
     }
     let db = Db::open(dbfile).map_err(|x| e(&x))?;
     let rootpath = cfg.root.to_string_lossy().to_lowercase();
+    // Windows can refuse a registration halfway, which leaves one without a name. It is ours to
+    // mend only if this folder is the one we sync.
+    if owner.as_deref() == Some("") && db.meta("root_path").as_deref() != Some(&rootpath) {
+        return Err(format!("{} already belongs to an unknown sync program", cfg.root.display()));
+    }
     match db.meta("root_path") {
         // A database for another folder would make every file look deleted.
         Some(p) if p != rootpath => return Err(format!("the database {} is for {p}", dbfile.display())),
         _ => db.set_meta("root_path", &rootpath).map_err(|x| e(&x))?,
     }
-    cf::register(&cfg.root).map_err(|x| format!("could not register the folder with Windows: {x}"))?;
+    cf::register(&cfg.root).map_err(|x| {
+        let hint =
+            if x.kind() == std::io::ErrorKind::PermissionDenied { ". Restarting Windows can clear this" } else { "" };
+        format!("could not register the folder with Windows: {x}{hint}")
+    })?;
     let (conn, hydrator) =
         hydrate::connect(&cfg.root, graph.clone(), Db::open(dbfile).map_err(|x| e(&x))?).map_err(|x| e(&x))?;
     let shared = Arc::new(Shared {
@@ -591,12 +600,30 @@ fn upload(
         url = g.session(&t, st.mtime, st.ctime)?;
         let _ = tx.send(Msg::Session { rel: rel.into(), url: url.clone(), size: st.size, mtime: st.mtime });
     }
+    // Our handle keeps a deleted file alive, along with its space on the disk: look after it.
+    let (eye, at, root, size) = (f.try_clone()?, path.to_owned(), sh.cfg.root.clone(), st.size);
+    *shown.1.over.lock().unwrap() =
+        Some(Box::new(move || cf::stat_file(&eye).is_ok_and(|s| s.size != size) || cf::left(&eye, &at, &root)));
+    let r = send_parts(sh, &mut f, &url, pos, st.size, &shown.1);
+    if shown.1.ended.load(Relaxed) && r.is_err() {
+        *shown.1.over.lock().unwrap() = None;
+        drop((f, shown));
+        let _ = g.end_session(&url);
+        return r.map(|_| Out::Unit);
+    }
+    let (r, h) = r?;
+    finish(r, h, &f)
+}
+
+/// The pieces of a large file from `pos` on. Gives the finished item and the hash of what was sent.
+fn send_parts(sh: &Shared, f: &mut File, url: &str, mut pos: i64, size: i64, to: &Move) -> Res<(Remote, [u8; 20])> {
+    let g = &sh.graph;
     let mut h = QuickXor::default();
     let mut b = vec![0; FRAGMENT];
     // Hash the part that an earlier run already sent.
     while (h.len() as i64) < pos {
         let want = b.len().min((pos - h.len() as i64) as usize);
-        let n = fill(&mut f, &mut b[..want])?;
+        let n = fill(f, &mut b[..want])?;
         if n == 0 {
             return Err(Error::Local("the file became shorter".into()));
         }
@@ -604,26 +631,26 @@ fn upload(
     }
     let mut drops = 0;
     loop {
-        while sh.paused.load(Relaxed) && !sh.stop.load(Relaxed) {
+        while sh.paused.load(Relaxed) && !sh.stop.load(Relaxed) && !to.ended() {
             std::thread::sleep(Duration::from_millis(200));
         }
         if sh.stop.load(Relaxed) {
             return Err(Error::Local("stopped".into()));
         }
-        let n = fill(&mut f, &mut b)?;
-        if n == 0 || pos + n as i64 > st.size {
+        let n = fill(f, &mut b)?;
+        if n == 0 || pos + n as i64 > size {
             return Err(Error::Local("the file changed while it was read".into()));
         }
         h.update(&b[..n]);
         let mut from = 0;
         loop {
-            match g.fragment(&url, pos + from as i64, &b[from..n], st.size, &shown.1) {
-                Ok(Some(r)) => return finish(r, h.finish(), &f),
+            match g.fragment(url, pos + from as i64, &b[from..n], size, to) {
+                Ok(Some(r)) => return Ok((r, h.finish())),
                 Ok(None) => break,
                 // The fragment may have arrived although its answer was lost: ask.
-                Err(e) if drops < 5 && !matches!(e, Error::Auth(_)) && e.status() != 409 => {
+                Err(e) if drops < 5 && !to.ended.load(Relaxed) && !matches!(e, Error::Auth(_)) && e.status() != 409 => {
                     drops += 1;
-                    let p = g.session_pos(&url)?;
+                    let p = g.session_pos(url)?;
                     if p < pos || p > pos + n as i64 {
                         return Err(e);
                     }
@@ -636,7 +663,7 @@ fn upload(
             }
         }
         pos += n as i64;
-        shown.1.done.store(pos, Relaxed);
+        to.done.store(pos, Relaxed);
     }
 }
 
@@ -734,6 +761,21 @@ fn missing(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(2 | 3))
 }
 
+/// Where the item with this number and cloud ID is, below the root (`low`: its path in lower case).
+fn locate(root: &std::fs::File, low: &str, fid: i64, id: &str) -> Option<String> {
+    if fid == 0 {
+        return None;
+    }
+    let p = cf::path_on(root, fid)?;
+    let s = p.to_string_lossy().into_owned();
+    let r = s.to_lowercase();
+    // Windows gives file numbers out again: make sure it is the same item.
+    (r.starts_with(low)
+        && r[low.len()..].starts_with('\\')
+        && cf::identity(&cf::open_meta(&p, false).ok()?).as_deref() == Some(id))
+    .then(|| s[low.len() + 1..].to_owned())
+}
+
 impl Engine {
     fn run(&mut self, rx: Receiver<Msg>) {
         if self.ready {
@@ -780,6 +822,10 @@ impl Engine {
                     log(format!("{rel}: {e}"));
                     self.retry(&rel);
                 }
+            }
+            if self.sh.paused.load(Relaxed) {
+                // Nothing goes out now, and moves that must come first may still be made.
+                self.delete_at = self.delete_at.max(now + Duration::from_secs(1))
             }
             if !self.deletes.is_empty()
                 && now >= self.delete_at
@@ -1079,6 +1125,8 @@ impl Engine {
             Ok(s) => s,
             Err(e) if missing(&e) => {
                 self.sh.status.lock().unwrap().problems.remove(rel);
+                self.tries.remove(&low);
+                self.db.c.prepare_cached("DELETE FROM uploads WHERE path=?")?.execute([rel])?;
                 let Some(i) = known.filter(|i| i.state == LOCAL || i.state == STALE) else { return Ok(()) };
                 match self.locate(&i) {
                     // Moved, and the new place has a name we sync: that path tells the rest.
@@ -1146,6 +1194,7 @@ impl Engine {
         }
         match known {
             Some(i) if i.state == NEW || i.state == STUCK => self.collide(i)?,
+            Some(i) if i.dir && !st.dir() && self.moved_out(i.rid)?.is_some() => self.note(rel, Duration::from_secs(1)),
             Some(i) if i.dir != st.dir() => {
                 self.start(Job::Delete { rel: rel.into(), item: i });
                 self.again.insert(low, rel.into());
@@ -1200,7 +1249,14 @@ impl Engine {
                 self.note(rel, Duration::from_millis(500));
                 return Ok(());
             }
-            let replace = known.filter(|k| k.rid != i.rid).map(|k| k.id);
+            let replace = known.filter(|k| k.rid != i.rid);
+            if let Some(k) = replace.as_ref().filter(|k| k.dir)
+                && self.moved_out(k.rid)?.is_some()
+            {
+                self.note(rel, Duration::from_secs(1));
+                return Ok(());
+            }
+            let replace = replace.map(|k| k.id);
             self.start(Job::Move { rel: rel.into(), item: i, parent: dir.id, name: leaf(rel).into(), replace });
             return Ok(());
         }
@@ -1255,17 +1311,53 @@ impl Engine {
 
     /// Where an item is on disk now, if it is still inside the sync root.
     fn locate(&self, i: &Item) -> Option<String> {
-        if i.fid == 0 {
-            return None;
+        locate(&cf::open_meta(&self.sh.cfg.root, false).ok()?, &self.low_root(), i.fid, &i.id)
+    }
+    fn low_root(&self) -> String {
+        self.sh.cfg.root.to_string_lossy().to_lowercase()
+    }
+
+    /// Something of a folder that is gone here, but lives on elsewhere in the sync root.
+    fn moved_out(&self, rid: i64) -> R<Option<String>> {
+        let (root, low) = (cf::open_meta(&self.sh.cfg.root, false)?, self.low_root());
+        // What is still in the folder, in the Recycle Bin or wherever it went, was not moved out of it.
+        let (mut inside, mut buf) = (HashSet::new(), Vec::new());
+        let mut dirs: Vec<_> = self.db.get(rid)?.and_then(|i| cf::path_on(&root, i.fid)).into_iter().collect();
+        while let Some(d) = dirs.pop() {
+            let _ = cf::list(&d, &mut buf, |s| {
+                if s.dir() && !s.link() {
+                    dirs.push(d.join(&s.name))
+                }
+                inside.insert(s.fid);
+            });
         }
-        let p = cf::path_of_fid(&self.sh.cfg.root, i.fid)?;
-        // Windows gives file numbers out again: make sure it is the same item.
-        if cf::identity(&cf::open_meta(&p, false).ok()?).as_deref() != Some(&i.id) {
-            return None;
+        let mut v = Vec::new();
+        for (r, _) in self.db.subtree(rid)? {
+            if r != rid
+                && let Some(i) = self.db.get(r)?
+                && !inside.contains(&i.fid)
+            {
+                v.push((i.fid, i.id))
+            }
         }
-        let (p, root) = (p.to_string_lossy().into_owned(), self.sh.cfg.root.to_string_lossy().to_lowercase());
-        let r = p.to_lowercase();
-        (r.starts_with(&root) && r[root.len()..].starts_with('\\')).then(|| p[root.len() + 1..].to_owned())
+        // A look at the disk for each of the others, so large folders are shared out.
+        let found = Mutex::new(None);
+        std::thread::scope(|s| {
+            for part in v.chunks(v.len().div_ceil(8).max(500)) {
+                let (root, low, found) = (&root, &low, &found);
+                s.spawn(move || {
+                    for (fid, id) in part {
+                        if found.lock().unwrap().is_some() {
+                            return;
+                        }
+                        if let Some(p) = locate(root, low, *fid, id).filter(|p| !rules::ignored(leaf(p))) {
+                            *found.lock().unwrap() = Some(p)
+                        }
+                    }
+                });
+            }
+        });
+        Ok(found.into_inner().unwrap())
     }
 
     fn flush_deletes(&mut self) -> R<()> {
@@ -1290,11 +1382,23 @@ impl Engine {
             let l = rel.to_lowercase();
             !l.match_indices('\\').any(|(k, _)| all.contains(&l[..k]))
         });
-        let mut n = 0;
-        for g in &mut gone {
-            g.2 = self.db.subtree(g.0.rid)?.len();
-            n += g.2;
+        // Deleting a folder in the cloud takes along all the cloud still has in it. What was
+        // moved out of it here must have left it there first.
+        let (mut n, mut left) = (0, Vec::with_capacity(gone.len()));
+        for (i, rel, _) in gone {
+            if let Some(to) = self.moved_out(i.rid)? {
+                if !self.is_busy(&to) {
+                    self.soon(&to)
+                }
+                self.deletes.push(i.rid);
+                self.delete_at = Instant::now() + Duration::from_secs(1);
+                continue;
+            }
+            let k = self.db.subtree(i.rid)?.len();
+            n += k;
+            left.push((i, rel, k));
         }
+        let gone = left;
         let held: usize = self.held.iter().filter_map(|r| self.db.subtree(*r).ok()).map(|v| v.len()).sum();
         if n > 0 && n + held >= self.sh.cfg.mass_delete && !self.approved {
             log(format!(

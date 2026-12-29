@@ -3,7 +3,7 @@ use crate::db::Item;
 use crate::{hash, time};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -152,6 +152,22 @@ pub struct Move {
     pub size: i64,
     pub done: AtomicI64,
     pub since: std::time::Instant,
+    /// Says whether sending the rest has become pointless.
+    pub over: Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
+    pub ended: AtomicBool,
+    asked: AtomicI64,
+}
+impl Move {
+    /// Asks at most once a second, as this runs for every piece that is sent.
+    pub fn ended(&self) -> bool {
+        let now = self.since.elapsed().as_millis() as i64;
+        let last = self.asked.load(Relaxed);
+        if !self.ended.load(Relaxed) && now - last >= 1000 && self.asked.swap(now, Relaxed) == last {
+            let over = self.over.lock().unwrap().as_ref().is_some_and(|f| f());
+            self.ended.store(over, Relaxed);
+        }
+        self.ended.load(Relaxed)
+    }
 }
 /// Takes the file off the list when dropped.
 pub struct Moving<'a>(&'a Graph, pub Arc<Move>);
@@ -176,6 +192,9 @@ struct Told<'a> {
 }
 impl std::io::Read for Told<'_> {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        if self.to.ended() {
+            return Err(std::io::Error::other(ENDED));
+        }
         let n = b.len().min(self.left.len()).min(64 << 10);
         b[..n].copy_from_slice(&self.left[..n]);
         self.left = &self.left[n..];
@@ -186,6 +205,8 @@ impl std::io::Read for Told<'_> {
 }
 
 type Response = ureq::http::Response<ureq::Body>;
+
+const ENDED: &str = "the file was deleted, moved away or changed while it was sent";
 
 /// Largest file sent in a single request; bigger ones use an upload session.
 pub const SIMPLE_MAX: i64 = 10 << 20;
@@ -259,6 +280,11 @@ impl Graph {
         let mut wait = Duration::from_millis(500);
         for attempt in 0.. {
             loop {
+                if let Body::File(_, to, _) = body
+                    && to.ended()
+                {
+                    return Err(Error::Local(ENDED.into()));
+                }
                 let ms = (self.gate.load(Relaxed) - time::now()) / 10_000;
                 if ms <= 0 {
                     break;
@@ -293,6 +319,12 @@ impl Graph {
                     )
                 }
             };
+            if let Body::File(_, to, _) = body
+                && r.is_err()
+                && to.ended()
+            {
+                return Err(Error::Local(ENDED.into()));
+            }
             let err = match r {
                 Ok(mut r) => {
                     let st = r.status().as_u16();
@@ -352,7 +384,16 @@ impl Graph {
     }
 
     pub fn moving(&self, rel: &str, up: bool, size: i64) -> Moving<'_> {
-        let m = Arc::new(Move { rel: rel.into(), up, size, done: AtomicI64::new(0), since: std::time::Instant::now() });
+        let m = Arc::new(Move {
+            rel: rel.into(),
+            up,
+            size,
+            done: AtomicI64::new(0),
+            since: std::time::Instant::now(),
+            over: Mutex::new(None),
+            ended: AtomicBool::new(false),
+            asked: AtomicI64::new(0),
+        });
         self.moves.lock().unwrap().push(m.clone());
         Moving(self, m)
     }
@@ -561,6 +602,10 @@ impl Graph {
             .as_str()
             .and_then(|s| s.split('-').next()?.parse().ok())
             .ok_or(Error::Net("no range in the answer".into()))
+    }
+    /// Give up a session, so that the service drops what it has of the file.
+    pub fn end_session(&self, url: &str) -> Res<()> {
+        self.send("DELETE", url, false, &[], &Body::None).map(drop)
     }
     /// Send one fragment. The finished item comes back with the last one.
     pub fn fragment(&self, url: &str, pos: i64, data: &[u8], total: i64, to: &Move) -> Res<Option<Remote>> {

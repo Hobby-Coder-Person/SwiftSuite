@@ -30,13 +30,13 @@ pub struct Store {
     names: HashMap<(String, String), String>,
     seq: u64,
     next: u64,
-    sessions: HashMap<String, Session>,
+    pub sessions: HashMap<String, Session>,
     /// Everything in order of change, as of this `seq`.
     sorted: (u64, Vec<(String, u64)>),
     /// Changes older than this are forgotten: the client must list everything again.
     pub forget_before: u64,
 }
-struct Session {
+pub struct Session {
     parent: String,
     name: String,
     replace: Option<String>,
@@ -342,6 +342,9 @@ impl Mock {
             return Reply(206, vec![("Content-Range".into(), format!("bytes {a}-{}/{len}", b.max(1) - 1))], data, a..b);
         }
         if let Some(k) = path.strip_prefix("/up/") {
+            if method == "DELETE" {
+                return js(if s.sessions.remove(k).is_some() { 204 } else { 404 }, json!({}));
+            }
             let Some(se) = s.sessions.get_mut(k) else { return fail(404, "itemNotFound") };
             if method == "GET" {
                 return js(200, json!({"nextExpectedRanges": [format!("{}-", se.data.len())]}));

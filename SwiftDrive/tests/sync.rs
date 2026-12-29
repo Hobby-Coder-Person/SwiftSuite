@@ -344,6 +344,193 @@ fn many_deletes_need_a_yes() {
     assert_eq!(r.local().len(), 0);
 }
 
+/// The content of a folder goes one level up and the empty folder is deleted.
+fn emptied(name: &str, n: usize) -> Rig {
+    let mut r = Rig::new(name);
+    let a = r.add(ROOT, "a", None);
+    let b = r.add(&a, "a", None);
+    for i in 0..n {
+        r.add(&b, &format!("{i}.txt"), Some(format!("{i}").as_bytes()));
+    }
+    let d = r.add(&b, "deep", None);
+    r.add(&d, "x.txt", Some(b"x"));
+    r.start();
+    r.quiet();
+    r
+}
+fn move_up(r: &Rig) {
+    let a = r.root.join("a");
+    for e in fs::read_dir(a.join("a")).unwrap() {
+        let e = e.unwrap();
+        fs::rename(e.path(), a.join(e.file_name())).unwrap();
+    }
+    fs::remove_dir(a.join("a")).unwrap();
+}
+
+#[test]
+fn moved_items_do_not_count_as_deleted() {
+    let r = emptied("emptied", 250);
+    let id = r.cloud("a/a/7.txt");
+    r.h().shared.pause(true);
+    move_up(&r);
+    let (t, mut held) = (Instant::now(), 0);
+    while t.elapsed() < Duration::from_secs(3) {
+        held = held.max(r.h().shared.status.lock().unwrap().held);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    r.h().shared.pause(false);
+    r.same();
+    assert_eq!(held, 0, "asked about items that were only moved");
+    assert_eq!(r.cloud("a/7.txt"), id);
+    assert_eq!(r.local().len(), 253);
+}
+
+#[test]
+fn an_emptied_folder_is_deleted_after_the_moves() {
+    for i in 0..6 {
+        let r = emptied(&format!("emptied-{i}"), 4);
+        let id = r.cloud("a/a/3.txt");
+        r.h().shared.pause(true);
+        move_up(&r);
+        std::thread::sleep(Duration::from_millis(1200));
+        r.m.latency.store(60, Relaxed);
+        r.h().shared.pause(false);
+        r.same();
+        assert_eq!(r.local().len(), 7, "round {i}");
+        assert_eq!(r.cloud("a/3.txt"), id, "round {i}: the file was sent again");
+    }
+}
+
+#[test]
+fn an_emptied_folder_is_replaced_after_the_moves() {
+    for i in 0..4 {
+        let mut r = emptied(&format!("replaced-{i}"), 4);
+        let new = r.add(ROOT, "new", None);
+        r.add(&new, "n.txt", Some(b"n"));
+        r.stop();
+        r.start();
+        r.quiet();
+        let id = r.cloud("a/a/3.txt");
+        r.h().shared.pause(true);
+        move_up(&r);
+        let at = r.root.join("a\\a");
+        if i % 2 == 0 {
+            fs::rename(r.root.join("new"), at).unwrap()
+        } else {
+            fs::write(at, b"a file now").unwrap()
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        r.m.latency.store(60, Relaxed);
+        r.h().shared.pause(false);
+        r.same();
+        assert_eq!(r.local().len(), if i % 2 == 0 { 9 } else { 10 }, "round {i}");
+        assert_eq!(r.cloud("a/3.txt"), id, "round {i}: the file was sent again");
+    }
+}
+
+/// Windows won't renew the registration of a folder that was changed in a file transaction, and deletes it instead.
+#[test]
+fn a_transaction_in_the_folder_does_not_stop_a_restart() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::*;
+    let mut r = Rig::new("transaction");
+    r.add(ROOT, "online.bin", Some(&noise(200_000, 3)));
+    r.start();
+    r.quiet();
+    r.stop();
+    let name: Vec<u16> = r.root.join("made.txt").to_string_lossy().encode_utf16().chain([0]).collect();
+    unsafe {
+        let t = CreateTransaction(std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0, 0, None).unwrap();
+        let f = CreateFileTransactedW(
+            windows_core::PCWSTR(name.as_ptr()),
+            0x4000_0000,
+            FILE_SHARE_READ,
+            None,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+            t,
+            None,
+            None,
+        )
+        .unwrap();
+        CloseHandle(f).unwrap();
+        CommitTransaction(t).unwrap();
+        CloseHandle(t).unwrap();
+    }
+    r.start();
+    r.quiet();
+    r.same();
+    assert_eq!(fs::read(r.root.join("online.bin")).unwrap(), noise(200_000, 3));
+    assert!(r.root.join("made.txt").exists());
+}
+
+/// Windows once refused to register the folder, and left it marked as ours but without a record of whose it is.
+#[test]
+fn a_lost_registration_is_mended() {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    let mut r = Rig::new("lost");
+    r.add(ROOT, "online.bin", Some(&noise(200_000, 3)));
+    r.start();
+    r.put("mine.txt", b"mine");
+    r.quiet();
+    r.h().shared.pause(true);
+    // Giving up the registration would take the online-only file along.
+    let aside = r.root.parent().unwrap().join("aside.bin");
+    fs::rename(r.root.join("online.bin"), &aside).unwrap();
+    r.stop();
+    let open =
+        |p: &Path| fs::OpenOptions::new().access_mode(0x180).share_mode(7).custom_flags(0x0220_0000).open(p).unwrap();
+    let tag = |p: &Path| {
+        let (f, mut b, mut n) = (open(p), vec![0u8; 16384], 0);
+        // FSCTL_GET_REPARSE_POINT
+        unsafe {
+            DeviceIoControl(
+                HANDLE(f.as_raw_handle()),
+                0x900A8,
+                None,
+                0,
+                Some(b.as_mut_ptr() as _),
+                16384,
+                Some(&mut n),
+                None,
+            )
+        }
+        .unwrap();
+        b.truncate(n as usize);
+        b
+    };
+    let old = tag(&r.root);
+    cf::unregister(&r.root).unwrap();
+    // FSCTL_SET_REPARSE_POINT
+    unsafe {
+        DeviceIoControl(
+            HANDLE(open(&r.root).as_raw_handle()),
+            0x900A4,
+            Some(old.as_ptr() as _),
+            old.len() as u32,
+            None,
+            0,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    assert_eq!(cf::provider(&r.root).as_deref(), Some(""));
+    fs::rename(&aside, r.root.join("online.bin")).unwrap();
+    assert!(r.attrs("online.bin") & cf::RECALL != 0);
+    let id = r.cloud("online.bin");
+    r.start();
+    r.quiet();
+    assert_eq!(cf::provider(&r.root).as_deref(), Some("SwiftDrive"));
+    assert!(r.attrs("online.bin") & cf::RECALL != 0, "still online-only");
+    r.same();
+    assert_eq!(r.cloud("online.bin"), id);
+    assert_eq!(r.local()["online.bin"].as_ref().unwrap().len(), 200_000);
+}
+
 #[test]
 fn keep_and_free_up() {
     let mut r = Rig::new("pin");
@@ -561,6 +748,59 @@ fn large_upload_goes_on_after_a_restart() {
     r.same();
     let again = r.h().shared.graph.up.load(Relaxed) as usize;
     assert!(again <= n - (10 << 20), "sent {again} of {n} bytes after the restart");
+}
+
+/// Begin a large upload, do something to the file, and see how much is sent all the same.
+fn during_upload(name: &str, act: impl FnOnce(&Rig, &Path)) -> (Rig, usize, usize) {
+    let mut r = Rig::new(name);
+    r.start();
+    r.quiet();
+    // The file is looked at once a second: slow enough that few pieces go out in between.
+    r.m.latency.store(800, Relaxed);
+    let n = 95 << 20;
+    r.put("in\\large.bin", &noise(n, 78));
+    let t = Instant::now();
+    while r.h().shared.graph.up.load(Relaxed) < 20 << 20 {
+        assert!(t.elapsed() < Duration::from_secs(20), "the upload never began");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    act(&r, &r.root.join("in\\large.bin"));
+    std::thread::sleep(Duration::from_millis(500));
+    r.quiet();
+    r.m.latency.store(0, Relaxed);
+    let sent = r.h().shared.graph.up.load(Relaxed) as usize;
+    (r, sent, n)
+}
+#[test]
+fn deleted_while_it_is_sent() {
+    let (r, sent, n) = during_upload("sent_deleted", |_, p| fs::remove_file(p).unwrap());
+    assert!(sent < n / 2, "{sent} of {n} bytes were sent for a file that was gone");
+    assert!(r.m.s.lock().unwrap().sessions.is_empty(), "the service still keeps the part that was sent");
+    assert!(r.h().shared.status.lock().unwrap().problems.is_empty());
+    r.same();
+}
+#[test]
+fn moved_away_while_it_is_sent() {
+    // The Recycle Bin does the same: the file lives on elsewhere on the drive.
+    let (r, sent, n) = during_upload("sent_away", |r, p| fs::rename(p, r.root.with_file_name("outside.bin")).unwrap());
+    assert!(sent < n / 2, "{sent} of {n} bytes were sent for a file that was gone");
+    assert!(r.m.s.lock().unwrap().sessions.is_empty(), "the service still keeps the part that was sent");
+    r.same();
+}
+#[test]
+fn renamed_while_it_is_sent() {
+    let (r, ..) = during_upload("sent_renamed", |_, p| fs::rename(p, p.with_file_name("other.bin")).unwrap());
+    r.cloud("in/other.bin");
+    r.same();
+}
+#[test]
+fn grows_while_it_is_sent() {
+    use std::io::Write;
+    let (r, sent, n) = during_upload("sent_grown", |_, p| {
+        fs::OpenOptions::new().append(true).open(p).unwrap().write_all(b"more").unwrap()
+    });
+    assert!(sent < n + n / 2, "sent {sent} bytes for {n}: the old upload should have ended at once");
+    r.same();
 }
 
 #[test]
