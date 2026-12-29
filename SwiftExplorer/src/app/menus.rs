@@ -377,6 +377,16 @@ impl App {
         if p == RECYCLE {
             v.extend([Row::sep(), item("&Empty Recycle Bin", Cmd::EmptyBin)]);
         }
+        if p == THIS_PC || p == NETWORK {
+            v.extend([
+                Row::sep(),
+                item("&Map network drive…", Cmd::MapDrive),
+                item("&Disconnect network drive…", Cmd::UnmapDrive),
+            ]);
+        }
+        if p == THIS_PC {
+            v.extend([Row::sep(), item("P&roperties", Cmd::Properties)]);
+        }
         if on_disk {
             v.extend([
                 Row::sep(),
@@ -414,7 +424,7 @@ impl App {
             } else if on_disk {
                 "node".into()
             } else {
-                "place".into()
+                p.into()
             },
             ..Default::default()
         }

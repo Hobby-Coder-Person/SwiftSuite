@@ -52,6 +52,8 @@ const OURS: &[&str] = &[
     "wiki",
     "windows.compressto",
     "setdesktopwallpaper",
+    "connectnetworkdrive",
+    "disconnectnetworkdrive",
 ];
 
 pub enum Target {
@@ -395,5 +397,26 @@ fn app_row(i: usize, h: &IAssocHandler) -> Row {
             .and_then(|p| shell::item_from_path(&p).ok())
             .and_then(|i| shell::image(&i, 32, false, false));
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NETWORK, THIS_PC};
+
+    /// Network drives have windows of our own.
+    #[test]
+    fn network_drive_entries_are_ours() {
+        shell::com_init();
+        for place in [THIS_PC, NETWORK] {
+            for whole in [false, true] {
+                let p = Pidl::parse(place).unwrap();
+                let t = if whole { Target::Folder(p) } else { Target::Items(vec![p]) };
+                let m = Loaded::new(HWND::default(), &t, true).unwrap();
+                let left = m.top(false).0;
+                assert!(!left.iter().any(|r| r.label.contains("etwork drive")), "{place} {whole}");
+            }
+        }
     }
 }

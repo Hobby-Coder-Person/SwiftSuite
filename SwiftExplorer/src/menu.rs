@@ -129,6 +129,8 @@ pub struct Menu {
 
 struct Level {
     hwnd: HWND,
+    /// It stands above the pointer, not below it.
+    up: bool,
     g: Gfx,
     path: Vec<usize>,
     /// Screen pixels.
@@ -281,14 +283,15 @@ impl Open<'_> {
         let ph = full.min(area.bottom - area.top);
         let mut x = pt.x;
         let mut y = pt.y;
+        let up = beside.is_none() && y + ph > area.bottom && pt.y - ph >= area.top;
         if x + pw > area.right {
             x = beside.map_or(pt.x - pw, |b| b.left - pw + 4).max(area.left);
         }
         if y + ph > area.bottom {
-            y = if beside.is_none() && pt.y - ph >= area.top { pt.y - ph } else { area.bottom - ph };
+            y = if up { pt.y - ph } else { area.bottom - ph };
         }
         let at = RECT { left: x, top: y, right: x + pw, bottom: y + ph };
-        let mut l = Level { hwnd, g, path, at, hot: None, scroll: 0.0, total: h, bmps: HashMap::new() };
+        let mut l = Level { hwnd, up, g, path, at, hot: None, scroll: 0.0, total: h, bmps: HashMap::new() };
         unsafe {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE);
         }
@@ -310,20 +313,24 @@ impl Open<'_> {
         }
     }
 
-    /// Entries arrived: resize in place, keeping the top edge where it is.
+    /// Entries arrived: resize in place, keeping the top edge where it is. A
+    /// menu above the pointer stays next to it, unless an entry is pointed at.
     fn grow(&mut self) {
         let mut ls = std::mem::take(&mut self.levels);
         for l in &mut ls {
             let (w, h) = self.size(rows_at(&self.m.rows, &l.path), l.path.is_empty(), &l.g);
             let area = work_area(POINT { x: l.at.left, y: l.at.top });
             let pw = ((w * self.s) as i32).max(l.at.right - l.at.left).min(area.right - l.at.left);
-            let ph = ((h * self.s) as i32).min(area.bottom - l.at.top);
+            let ph = (h * self.s) as i32;
+            let top = if l.up && l.hot.is_none() { (l.at.bottom - ph).max(area.top) } else { l.at.top };
+            let ph = ph.min(if l.up && l.hot.is_none() { l.at.bottom } else { area.bottom } - top);
             l.total = h;
             l.bmps.clear();
-            if (pw, ph) != (l.at.right - l.at.left, l.at.bottom - l.at.top) {
-                (l.at.right, l.at.bottom) = (l.at.left + pw, l.at.top + ph);
+            let at = RECT { left: l.at.left, top, right: l.at.left + pw, bottom: top + ph };
+            if at != l.at {
+                l.at = at;
                 unsafe {
-                    let _ = SetWindowPos(l.hwnd, None, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(l.hwnd, None, at.left, top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             }
         }

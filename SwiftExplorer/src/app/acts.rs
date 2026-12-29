@@ -149,6 +149,8 @@ pub(super) fn run_acts(hwnd: HWND) {
                     }),
                 });
             }
+            // Its properties are those of the computer, which Settings shows.
+            Act::Props(p) if p == [THIS_PC] => shell::run("ms-settings:about", "", "", "open"),
             Act::Props(p) => {
                 let Some((g, t, log)) = with(|a| a.gfx.as_ref().map(|g| (g.sibling(), a.theme, a.timing))).flatten()
                 else {
